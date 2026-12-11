@@ -8,8 +8,6 @@ import time
 from urllib.request import ProxyHandler, Request, build_opener
 from uuid import uuid4
 
-from telemetry import sample
-
 SIGNATURE = b"StackPilot discovery v1"
 
 
@@ -22,7 +20,16 @@ def discover(port):
         return f"http://{peer[0]}:{int(response)}"
 
 
+def submit_reading(opener, controller, key, payload):
+    request = Request(controller.rstrip("/") + "/api/agent", json.dumps(payload).encode(),
+                      {"Content-Type": "application/json", "Authorization": "Bearer " + key})
+    with opener.open(request, timeout=5) as response:
+        return json.load(response)
+
+
 def main():
+    from telemetry import sample
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--controller", help="Controller URL, for example http://192.168.1.10:8080")
     parser.add_argument("--discovery-port", type=int, default=8081)
@@ -41,10 +48,8 @@ def main():
         try:
             controller = controller or discover(args.discovery_port)
             payload = {**sample(), "id": device_id}
-            request = Request(controller.rstrip("/") + "/api/agent", json.dumps(payload).encode(),
-                              {"Content-Type": "application/json", "Authorization": "Bearer " + key})
-            with opener.open(request, timeout=5) as response:
-                print(f"Reporting to {controller} ({response.status})", flush=True)
+            submit_reading(opener, controller, key, payload)
+            print(f"Reporting to {controller}", flush=True)
         except (OSError, ValueError) as error:
             print(f"Connection failed: {error}. Retrying.", flush=True)
             controller = args.controller

@@ -9,7 +9,8 @@ import secrets
 import socket
 import sqlite3
 import time
-from uuid import UUID
+from typing import Literal
+from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
@@ -30,6 +31,7 @@ DISCOVERY = int(os.getenv("STACKPILOT_DISCOVERY_PORT", "0"))
 HOST = os.getenv("STACKPILOT_HOST", "127.0.0.1")
 KEY = ""
 nodes = {}
+simulation_jobs = {}
 ai_lock = asyncio.Lock()
 log = logging.getLogger("uvicorn.error")
 
@@ -148,7 +150,8 @@ def headroom():
             if used is None or total is None or load is None or total <= used:
                 continue
             candidates.append({"device": node["name"], "gpu": gpu["model"],
-                               "free_gib": round((total - used) / 1024, 2), "gpu_load": load})
+                               "free_gib": round((total - used) / 1024, 2), "gpu_load": load,
+                               "simulated": bool(node.get("simulation"))})
     return sorted(candidates, key=lambda row: (-row["free_gib"], row["gpu_load"]))
 
 
@@ -161,6 +164,17 @@ class GPU(BaseModel):
     gpu_watts: float | None = Field(default=None, ge=0)
     clock: float | None = Field(default=None, ge=0)
     fan: float | None = Field(default=None, ge=0, le=100)
+
+
+class SimulationProgress(BaseModel):
+    id: UUID
+    state: Literal["running", "completed"]
+
+
+class SimulationReading(BaseModel):
+    profile: Literal["laptop", "desktop", "workstation"]
+    tokens_per_second: int = Field(gt=0, le=1000)
+    job: SimulationProgress | None = None
 
 
 class AgentReading(GPU):
@@ -179,6 +193,7 @@ class AgentReading(GPU):
     network_sent: int | None = Field(default=None, ge=0)
     network_received: int | None = Field(default=None, ge=0)
     gpus: list[GPU] = Field(default_factory=list, max_length=16)
+    simulation: SimulationReading | None = None
 
 
 @app.post("/api/agent")
@@ -195,8 +210,44 @@ async def report(request: Request):
         reading = AgentReading.model_validate_json(body)
     except ValueError:
         raise HTTPException(422, "Invalid telemetry reading") from None
-    record(str(reading.id), reading.model_dump(exclude={"id", "model"}), request.client.host)
-    return {"ok": True}
+    device_id = str(reading.id)
+    record(device_id, reading.model_dump(exclude={"id": True, "model": True, "simulation": {"job"}}),
+           request.client.host)
+    if reading.simulation is None:
+        return {"ok": True}
+    job = simulation_jobs.get(device_id)
+    progress = reading.simulation.job
+    if job and job["state"] != "completed" and progress and str(progress.id) == job["id"]:
+        job["state"] = progress.state
+    return {"ok": True, "simulation_job": job if job and job["state"] != "completed" else None}
+
+
+class SimulationTask(BaseModel):
+    device_id: UUID
+    tokens: int = Field(default=240, ge=120, le=1000)
+
+
+@app.get("/api/simulation/tasks")
+async def simulation_tasks():
+    return list(simulation_jobs.values())
+
+
+@app.post("/api/simulation/tasks", status_code=201)
+async def queue_simulation_task(task: SimulationTask, request: Request):
+    if request.client.host not in ("127.0.0.1", "::1"):
+        raise HTTPException(403, "Start test tasks on the controller PC")
+    device_id = str(task.device_id)
+    node = next((node for node in devices() if node["id"] == device_id), None)
+    if node is None or not node.get("simulation"):
+        raise HTTPException(404, "Simulated device not found")
+    if not node["online"]:
+        raise HTTPException(409, "Simulated device is offline")
+    current = simulation_jobs.get(device_id)
+    if current and current["state"] != "completed":
+        raise HTTPException(409, "This device already has a test task")
+    job = {"id": str(uuid4()), "device_id": device_id, "tokens": task.tokens, "state": "queued"}
+    simulation_jobs[device_id] = job
+    return job
 
 
 class Question(BaseModel):

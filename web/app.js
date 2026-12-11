@@ -29,6 +29,8 @@ const demoDevices = [[42,68,36,56,72,72,358,412],[76,92,81,88,95,87,410,683],[28
   warning:d[5]>=85?"High GPU temperature":null
 }));
 let page="Overview", real=[], demo=localStorage.getItem("stackpilot-demo")==="true", graphs={}, detailId=null, headroom=[];
+let simulationTasks=[], simulationPending=false, simulationError="", readingsLoaded=false;
+const joinedDevices=new Map();
 let model=localStorage.getItem("stackpilot-model") || "Qwen3.5-4B-GGUF";
 let theme=localStorage.getItem("stackpilot-theme") || "dark";
 let connectionError=false;
@@ -53,7 +55,7 @@ function series(node){
 }
 function nodeCard(node){
   return `<button class="node" data-device="${escapeHtml(node.id)}" aria-label="Details for ${escapeHtml(node.name)}">
-  <div class="name">${icon("Stacks","#ffba71")}<div><b title="${escapeHtml(node.name)}">${escapeHtml(node.name)}</b><span class="online ${node.online?"":"offline"}"><i class="dot"></i>${node.online?"Online":"Offline"}</span></div></div>
+  <div class="name">${icon("Stacks","#ffba71")}<div><b title="${escapeHtml(node.name)}">${escapeHtml(node.name)}</b><span class="online ${node.online?"":"offline"}"><i class="dot"></i>${node.online?(joinedDevices.get(node.id)>Date.now()?"Just connected":"Online"):"Offline"}</span>${node.simulation?'<small class="node-kind">Simulated</small>':""}</div></div>
   <div class="gauges">${gauge("CPU",node.cpu)}${gauge("GPU",node.gpu)}${gauge("NPU",node.npu)}</div>
   <div>${memory("RAM",node.ram_used,node.ram_total)}${memory("VRAM",node.vram_used==null?null:node.vram_used/1024,node.vram_total==null?null:node.vram_total/1024)}</div>
   <div class="readings"><span class="${node.warning?"hot":""}" title="Maximum GPU temperature">${icon("Temp")}${unit(node.temperature," °C")}</span><span title="Whole-system power">${icon("Energy")}${unit(node.watts," W")}</span><span title="Inference throughput">${icon("Workloads")}${unit(node.tokens," tok/s")}</span></div>${graph(series(node))}</button>`;
@@ -73,7 +75,7 @@ function render(){
   const demoNotice=demo?'<div class="demo">Demo mode · Simulated devices. AI chat uses live telemetry.</div>':"";
   let html="";
   if (page==="Overview" || page==="Stacks") html=nodes.length?`<div class="nodes">${nodes.map(nodeCard).join("")}</div>`:'<div class="surface empty">Waiting for the first telemetry sample…</div>';
-  if (page==="Workloads") html=`<div class="surface"><h2>GPU headroom</h2><p>Live devices ranked by free VRAM and current GPU utilization. Verify model requirements before assigning a request.</p>${headroom.length?`<dl>${headroom.map(row=>`<dt>${escapeHtml(row.device)} · ${escapeHtml(row.gpu)}</dt><dd>${unit(row.free_gib," GiB free",2)} · ${unit(row.gpu_load,"% busy")}</dd>`).join("")}</dl>`:"<p>No GPU candidates with usable readings.</p>"}</div><div class="surface"><h2>Inference monitoring</h2><p>Active workloads and aggregate throughput are currently unavailable. Runtime measurement is required.</p></div>`;
+  if (page==="Workloads") html=`<div class="surface"><h2>GPU headroom</h2><p>Connected devices ranked by free VRAM and current GPU utilization. Verify model requirements before assigning a request.</p>${headroom.length?`<dl>${headroom.map(row=>`<dt>${escapeHtml(row.device)}${row.simulated?" (simulated)":""} · ${escapeHtml(row.gpu)}</dt><dd>${unit(row.free_gib," GiB free",2)} · ${unit(row.gpu_load,"% busy")}</dd>`).join("")}</dl>`:"<p>No GPU candidates with usable readings.</p>"}</div><div class="surface"><h2>Inference monitoring</h2><p>Active workloads and aggregate throughput are currently unavailable. Runtime measurement is required.</p></div>`;
   if (page==="AI Assistant") html='<div class="surface"><h2>Read-only analysis</h2><p>The assistant receives current readings and recent CPU, GPU and temperature history. Use the chat panel to ask about your connected devices.</p></div>';
   if (page==="Analytics") html=nodes.map(n=>`<div class="surface"><h2>${escapeHtml(n.name)}</h2><p>CPU utilization over selected range</p><div style="max-width:420px">${graph(series(n))}</div></div>`).join("") || '<div class="surface empty">Waiting for history</div>';
   if (page==="Energy") html=nodes.map(n=>`<div class="surface"><h2>${escapeHtml(n.name)}</h2><dl><dt>Whole system</dt><dd>${unit(n.watts," W")}</dd>${(n.gpus||[]).map(g=>`<dt>${escapeHtml(g.model)} board</dt><dd>${unit(g.gpu_watts," W",1)}</dd>`).join("")}</dl></div>`).join("") || '<div class="surface empty">Waiting for power readings</div>';
@@ -87,18 +89,65 @@ function renderDetails(node){
   const rows=[
     ["Status",node.online?"Online":"Offline · last reported readings"],
     ["Operating system",node.os],["IP address",node.ip],["CPU model",node.cpu_model],["CPU clock",unit(node.cpu_clock," MHz")],
-    ["Disk used",unit(node.disk,"%")],["Uptime",unit(node.uptime/3600," h",1)],["Network sent",unit(node.network_sent/2**20," MiB",1)],
+    ["Disk used",unit(node.disk,"%")],["Uptime",unit(node.uptime==null?null:node.uptime/3600," h",1)],["Network sent",unit(node.network_sent/2**20," MiB",1)],
     ["Network received",unit(node.network_received/2**20," MiB",1)],["NPU usage",unit(node.npu,"%")],
     ["Whole-system power",unit(node.watts," W")],["Active model",node.active_model]
   ];
+  if(node.simulation) rows.push(["Device profile",node.simulation.profile],
+    ["Simulated throughput",unit(node.simulation.tokens_per_second," tok/s")]);
   const details = items=>`<dl>${items.map(([key,value])=>`<dt>${key}</dt><dd>${escapeHtml(value)}</dd>`).join("")}</dl>`;
   $("detail-body").innerHTML=`<h2>${escapeHtml(node.name)}</h2>${details(rows)}${(node.gpus||[]).map((gpu,i)=>`<h3>GPU ${i+1} · ${escapeHtml(gpu.model)}</h3>${details([["Utilization",unit(gpu.gpu,"%")],["VRAM",unit(gpu.vram_used," MiB")+" / "+unit(gpu.vram_total," MiB")],["Temperature",unit(gpu.temperature," °C")],["Board power",unit(gpu.gpu_watts," W",1)],["Clock",unit(gpu.clock," MHz")],["Fan",unit(gpu.fan,"%")]])}`).join("")}`;
+  renderSimulationControls(node);
 }
+function renderSimulationControls(node){
+  $("simulation-controls").hidden=!node.simulation;
+  if(!node.simulation) return;
+  const task=simulationTasks.find(task=>task.device_id===node.id);
+  const active=task && task.state!=="completed";
+  $("simulation-run").disabled=simulationPending || !node.online || Boolean(active);
+  const state=simulationError || (!node.online?"Device offline":task?`${task.tokens}-token test · ${task.state}`:"Ready");
+  if($("simulation-status").textContent!==state) $("simulation-status").textContent=state;
+}
+
+$("simulation-run").addEventListener("click",async ()=>{
+  const node=real.find(node=>node.id===detailId);
+  if(!node?.simulation || simulationPending) return;
+  simulationPending=true;
+  simulationError="";
+  renderSimulationControls(node);
+  try{
+    const response=await fetch("/api/simulation/tasks",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({device_id:node.id,tokens:480})});
+    const task=await response.json();
+    if(!response.ok) throw new Error(typeof task.detail==="string"?task.detail:"Could not start the test task.");
+    simulationTasks=[...simulationTasks.filter(item=>item.device_id!==node.id),task];
+  }catch(error){
+    if(detailId===node.id) simulationError=error.message;
+  }finally{
+    simulationPending=false;
+    const visibleDevice=real.find(device=>device.id===detailId);
+    if(visibleDevice) renderSimulationControls(visibleDevice);
+  }
+});
 async function refresh(){
   try{
     const response=await fetch("/api/devices");
     if(!response.ok) throw Error();
-    real=await response.json();
+    const readings=await response.json();
+    const previouslyOnline=new Set(real.filter(node=>node.online).map(node=>node.id));
+    for(const node of readings){
+      if(node.simulation && node.online && !previouslyOnline.has(node.id) && (readingsLoaded || node.uptime<15)) {
+        joinedDevices.set(node.id, Date.now()+15000);
+      }
+    }
+    real=readings;
+    readingsLoaded=true;
+    if(real.some(node=>node.simulation)){
+      try{
+        const tasks=await fetch("/api/simulation/tasks");
+        if(tasks.ok) simulationTasks=await tasks.json();
+      }catch{ /* Keep the last known task state when polling is interrupted. */ }
+    }
     if(page==="Workloads"){
       const candidates=await fetch("/api/headroom");
       if(candidates.ok) headroom=await candidates.json();
@@ -133,7 +182,7 @@ $("content").addEventListener("click",event=>{
   const node=(demo?demoDevices:real).find(n=>n.id===detailId);
   if(node){renderDetails(node);$("detail").showModal();}
 });
-$("detail").addEventListener("close",()=>{detailId=null;});
+$("detail").addEventListener("close",()=>{detailId=null;simulationError="";});
 $("content").addEventListener("change",event=>{
   if(event.target.id==="theme"){theme=event.target.value;document.body.classList.toggle("light",theme==="light");localStorage.setItem("stackpilot-theme",theme);}
   if(event.target.id==="model"){model=event.target.value;localStorage.setItem("stackpilot-model",model);}

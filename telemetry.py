@@ -42,6 +42,10 @@ def sample():
     disk = psutil.disk_usage(os.path.abspath(os.sep))
     network = psutil.net_io_counters()
     frequency = psutil.cpu_freq()
+    try:
+        uptime = int(time.time() - psutil.boot_time())
+    except (OSError, psutil.AccessDenied):
+        uptime = None
     gpus = nvidia()
     primary = gpus[0] if gpus else {}
     temperatures = [gpu["temperature"] for gpu in gpus if gpu["temperature"] is not None]
@@ -49,7 +53,7 @@ def sample():
         "name": socket.gethostname(), "cpu": cpu, "cpu_model": os.getenv("PROCESSOR_IDENTIFIER") or platform.processor(),
         "cpu_clock": frequency.current if frequency else None,
         "ram": ram.percent, "ram_used": (ram.total - ram.available) / 2**30, "ram_total": ram.total / 2**30,
-        "disk": disk.percent, "os": platform.platform(), "uptime": int(time.time() - psutil.boot_time()),
+        "disk": disk.percent, "os": platform.platform(), "uptime": uptime,
         "network_sent": network.bytes_sent, "network_received": network.bytes_recv,
         "gpus": gpus, "gpu": primary.get("gpu"), "vram_used": primary.get("vram_used"),
         "vram_total": primary.get("vram_total"), "temperature": max(temperatures, default=None),
