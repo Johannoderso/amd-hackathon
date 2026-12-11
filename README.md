@@ -31,6 +31,8 @@ Replace the model name with one installed on that PC. Keep the regular agent run
 
 ## AMD demo mode
 
+For the projector, open **AMD Demo Mode → Start failover demo**. When the stage says **Your move**, choose **Trigger heat spike**. The Ryzen 7 enters a simulated thermal hold, and the Ryzen 9 finishes the reassigned festival task. **Replay** resets the stage. This prepared replay runs on the controller alone. Press **Full screen** in AMD Demo Mode before opening the stage to fill the display.
+
 Open **AMD Demo Mode** to run the festival scenario. **Plan with local AI** sends the current brief to the configured local model and displays its tasks and response draft. **Replay festival example** loads a prepared scenario without a model server. **Trigger heat spike** puts the simulated Ryzen 7 desktop on thermal hold and reroutes its assigned work. With the virtual agents connected, **Run routed simulation** sends each assignment to its selected agent as a 240-token simulated workload and displays actual job transitions. The agents simulate workload rather than running model inference. **View measured history** opens the controller's recorded data.
 
 ## Connect simulated AMD devices
