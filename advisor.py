@@ -26,7 +26,8 @@ def ask(question, model, context):
             raise RuntimeError("GAIA inference request failed") from error
         engine = "GAIA + Lemonade"
     else:
-        data = {"model": model, "messages": messages, "max_tokens": 900}
+        # Qwen3.5 reasons by default and can spend the whole budget before answering.
+        data = {"model": model, "messages": messages, "max_tokens": 900, "chat_template_kwargs": {"enable_thinking": False}}
         request = Request(BASE + "/chat/completions", json.dumps(data).encode(), {"Content-Type": "application/json"})
         with build_opener(ProxyHandler({})).open(request, timeout=90) as response:
             result = json.load(response)
