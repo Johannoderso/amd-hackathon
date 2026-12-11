@@ -138,7 +138,7 @@ async function loadAmdDemo() {
   $("demo-run").disabled = true;
   $("demo-replay").disabled = true;
   try {
-    amdExample = await demoRequest("/api/demo");
+    amdExample = await demoRequest("/api/demo").catch(() => demoRequest("/festival-replay.json"));
     $("demo-prompt").value = amdExample.prompt;
     showAmdPlan(amdExample.plan);
     renderDemoWeek(amdExample.week);
@@ -148,6 +148,7 @@ async function loadAmdDemo() {
     amdLoading = false;
     $("demo-run").disabled = !amdExample;
     $("demo-replay").disabled = !amdExample;
+    $("demo-stage-open").disabled = !amdExample;
   }
 }
 
@@ -200,3 +201,88 @@ document.addEventListener("fullscreenchange", () => {
 $("demo-history").addEventListener("click", () => {
   if (document.fullscreenElement === $("amd-demo")) document.exitFullscreen().catch(() => {});
 });
+
+const stageSteps = {
+  start: ["Workloads dispatched", "Three festival tasks are running across three AMD profiles."],
+  ready: ["Your move. Take a device out.", "The laptop has finished. The Ryzen 7 is still comparing venues."],
+  incident: ["Thermal limit exceeded", "The Ryzen 7 is on hold. The router is moving its unfinished task."],
+  transferred: ["Ryzen 9 takes over", "The workstation picks up the venue comparison after finishing its own task."],
+  complete: ["3 of 3 tasks completed", "The workstation finished the reassigned task. Previously completed work was kept."]
+};
+let stagePhase = "start";
+let stageTimer;
+
+function renderStage(phase) {
+  stagePhase = phase;
+  const stage = $("demo-stage");
+  stage.dataset.phase = phase;
+  const [headline, summary] = stageSteps[phase];
+  $("stage-headline").textContent = headline;
+  $("stage-summary").textContent = summary;
+
+  const {normal, incident} = amdExample.plan;
+  const alert = ["incident", "transferred", "complete"].includes(phase);
+  const scene = alert ? incident : normal;
+  const desktop = normal.nodes.find(node => node.id === "desktop");
+  const blocked = incident.nodes.find(node => node.id === desktop.id);
+  const taskIndex = normal.tasks.findIndex(task => task.device === desktop.id);
+  const transferred = incident.tasks[taskIndex];
+  const receiver = incident.nodes.find(node => node.id === transferred.device);
+  const jobs = normal.tasks.map((task, index) => {
+    if (phase === "start") return {...task, status: "running"};
+    if (index === taskIndex && alert) {
+      return {...transferred, status: phase === "complete" ? "done" : phase === "transferred" ? "running" : "queued"};
+    }
+    return {...task, status: task.device === "laptop" || phase === "transferred" || phase === "complete" ? "done" : "running"};
+  });
+  const labels = {running:"Running", done:"Completed", queued:"Queued"};
+  $("stage-fleet").innerHTML = scene.nodes.map(node => {
+    const assigned = jobs.filter(job => job.device === node.id);
+    const running = assigned.some(job => job.status === "running");
+    const state = node.blocked ? "blocked" : running ? "running" : "idle";
+    return `<article class="stage-node" data-state="${state}">
+      <div class="stage-node-heading"><div><p class="amd-kicker">${escapeHtml(node.tier)}</p><h3>${escapeHtml(node.cpu)}</h3></div><strong>${node.temperature}°</strong></div>
+      <p class="stage-node-meta">${node.blocked ? "Thermal hold · " : ""}${node.vram_gib} GiB GPU budget</p>
+      <ul>${assigned.map(job => `<li data-status="${job.status}"><span>${escapeHtml(job.title)}</span><b>${labels[job.status]}</b></li>`).join("")}</ul>
+    </article>`;
+  }).join("");
+
+  const route = $("stage-route");
+  route.hidden = !alert;
+  if (alert) {
+    route.innerHTML = `<div><small>${phase === "complete" ? "Rerouted task completed" : "Emergency reroute"} · ${transferred.vram_gib} GiB required</small><strong>${escapeHtml(transferred.title)}</strong></div>
+      <div class="stage-hop"><span>${escapeHtml(desktop.cpu)} · ${blocked.temperature} °C</span><b aria-label="to">→</b><span>${escapeHtml(receiver.cpu)}</span></div>`;
+  }
+  $("stage-count").textContent = `${jobs.filter(job => job.status === "done").length} / ${jobs.length} tasks completed`;
+  $("stage-trigger").hidden = alert;
+  $("stage-trigger").disabled = phase !== "ready";
+  $("stage-replay").hidden = phase !== "complete";
+}
+
+function startStage() {
+  clearTimeout(stageTimer);
+  renderStage("start");
+  stageTimer = setTimeout(() => {
+    renderStage("ready");
+    $("stage-trigger").focus();
+  }, 1600);
+}
+
+$("demo-stage-open").addEventListener("click", () => {
+  if (!amdExample || $("demo-stage").open) return;
+  startStage();
+  $("demo-stage").showModal();
+});
+$("stage-trigger").addEventListener("click", () => {
+  if (stagePhase !== "ready") return;
+  renderStage("incident");
+  stageTimer = setTimeout(() => {
+    renderStage("transferred");
+    stageTimer = setTimeout(() => {
+      renderStage("complete");
+      $("stage-replay").focus();
+    }, 3300);
+  }, 1800);
+});
+$("stage-replay").addEventListener("click", startStage);
+$("demo-stage").addEventListener("close", () => clearTimeout(stageTimer));
