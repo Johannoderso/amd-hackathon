@@ -41,7 +41,8 @@ def sample():
     ram = psutil.virtual_memory()
     disk = psutil.disk_usage(os.path.abspath(os.sep))
     network = psutil.net_io_counters()
-    frequency = psutil.cpu_freq()
+    # The macOS provider returns a fixed frequency, so it cannot supply a live clock reading.
+    frequency = psutil.cpu_freq() if platform.system() != "Darwin" else None
     try:
         uptime = int(time.time() - psutil.boot_time())
     except (OSError, psutil.AccessDenied):
@@ -51,10 +52,12 @@ def sample():
     temperatures = [gpu["temperature"] for gpu in gpus if gpu["temperature"] is not None]
     return {
         "name": socket.gethostname(), "cpu": cpu, "cpu_model": os.getenv("PROCESSOR_IDENTIFIER") or platform.processor(),
-        "cpu_clock": frequency.current if frequency else None,
+        "cpu_clock": frequency.current if frequency else None, "cpu_logical": psutil.cpu_count(),
         "ram": ram.percent, "ram_used": (ram.total - ram.available) / 2**30, "ram_total": ram.total / 2**30,
         "disk": disk.percent, "os": platform.platform(), "uptime": uptime,
-        "network_sent": network.bytes_sent, "network_received": network.bytes_recv,
+        "disk_free_bytes": disk.free, "disk_total_bytes": disk.total,
+        "network_sent": network.bytes_sent if network else None,
+        "network_received": network.bytes_recv if network else None,
         "gpus": gpus, "gpu": primary.get("gpu"), "vram_used": primary.get("vram_used"),
         "vram_total": primary.get("vram_total"), "temperature": max(temperatures, default=None),
         "gpu_watts": primary.get("gpu_watts"), "npu": None, "watts": None, "tokens": None,

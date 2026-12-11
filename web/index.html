@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>StackPilot AI</title>
-<link rel="stylesheet" href="/style.css">
-<script src="/app.js" defer></script>
+<link rel="stylesheet" href="/style.css?v=devices">
+<script src="/app.js?v=devices" defer></script>
 </head>
 <body>
 <div class="layout">
@@ -16,29 +16,59 @@
   </aside>
   <main>
     <header>
-      <div><h1 id="title">Infrastructure Overview</h1><p id="subtitle">Your AI compute stack at a glance</p></div>
-      <label class="period"><span class="sr">History range</span><select id="range"><option value="15">Last 15 Minutes</option><option value="60" selected>Last Hour</option><option value="1440">Last 24 Hours</option></select></label>
+      <h1 id="title">Devices</h1>
+      <label id="history-range" class="period" hidden><span class="sr">History range</span><select id="range"><option value="15">Last 15 Minutes</option><option value="60" selected>Last Hour</option><option value="1440">Last 24 Hours</option></select></label>
     </header>
     <div id="summary" class="summary"></div>
     <section id="content" aria-label="Dashboard content"></section>
+    <section id="insights" aria-label="Infrastructure insights" hidden>
+      <article class="surface analytics-device">
+        <h2>Bottlenecks and weekly report</h2>
+        <div class="settings">
+          <label>Report period <select id="insights-period"><option value="10080">Last 7 days</option><option value="15">Last 15 minutes</option></select></label>
+          <button type="button" class="control" id="insights-refresh">Refresh report</button>
+          <button type="button" class="control" id="insights-summarize">Generate AI summary</button>
+        </div>
+        <div id="insights-report" aria-live="polite"></div>
+        <div id="insights-summary" aria-live="polite"></div>
+      </article>
+      <article class="surface analytics-device">
+        <h2>Device and model recommendations</h2>
+        <div class="settings">
+          <label>Task type <select id="insights-workload"><option value="text">Text</option><option value="vision">Image understanding</option></select></label>
+          <button type="button" class="control" id="insights-recommend">Get recommendation</button>
+        </div>
+        <div id="insights-candidates" aria-live="polite"></div>
+        <form id="benchmark-form" class="settings" hidden>
+          <label>Controller model <select id="benchmark-model"></select></label>
+          <button class="control" type="submit">Run text benchmark</button>
+        </form>
+        <p id="benchmark-status" role="status"></p>
+      </article>
+    </section>
   </main>
-  <aside class="glass assistant" aria-labelledby="assistant-title">
-    <h2 id="assistant-title"><span class="spark">✧</span> AI Assistant</h2>
-    <div id="messages" role="log" aria-live="polite">
-      <div class="message"><strong>Analyze your stack</strong><p>Ask about hardware health, recent trends, or which device has room for another workload.</p></div>
+  <details class="glass assistant">
+    <summary><span class="spark" aria-hidden="true">✧</span> AI Assistant</summary>
+    <div class="assistant-body">
+      <div id="messages" role="log" aria-live="polite"></div>
+      <button id="analyze" class="suggestion" type="button">Which device has enough GPU memory for my task?</button>
+      <form id="chat"><input id="question" aria-label="Ask StackPilot AI" placeholder="Ask StackPilot AI…" maxlength="1200" required><button aria-label="Send question" title="Send question">➤</button></form>
     </div>
-    <button id="analyze" class="suggestion" type="button">Which device has the most headroom?</button>
-    <form id="chat"><input id="question" aria-label="Ask StackPilot AI" placeholder="Ask StackPilot AI…" maxlength="1200" required><button aria-label="Send question" title="Send question">➤</button></form>
-  </aside>
+  </details>
 </div>
-<dialog id="detail">
-  <div id="detail-body"></div>
+<dialog id="detail" aria-labelledby="detail-title">
+  <h2 id="detail-title"></h2>
   <section id="simulation-controls" class="surface" hidden>
     <h3>Simulated workload</h3>
-    <p>Run a 480-token test to see this device change from idle to busy.</p>
-    <button id="simulation-run" class="control" type="button">Run test task</button>
+    <p>Test size: 480 simulated tokens</p>
+    <button id="simulation-run" class="control" type="button">Run simulated task</button>
     <p id="simulation-status" role="status"></p>
   </section>
+  <div id="detail-body"></div>
+  <details id="technical-details">
+    <summary>Technical details</summary>
+    <div id="technical-readings"></div>
+  </details>
   <form method="dialog"><button class="control">Close</button></form>
 </dialog>
 </body>

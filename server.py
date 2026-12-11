@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager, contextmanager
+from datetime import datetime, timezone
 import hmac
 import json
 import logging
@@ -17,8 +18,10 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 import uvicorn
 
-from advisor import MODELS, ask
+from advisor import BASE, MODELS, ask
 from agent import SIGNATURE
+from insights import (MIN_PRESSURE_SECONDS, RUN_HISTORY_DAYS, init_runs, lemonade_models,
+                      pressure, recommendations, run_benchmark, run_stats, save_run)
 from telemetry import sample
 
 ROOT = Path(__file__).resolve().parent
@@ -29,10 +32,13 @@ RETENTION = max(1, int(os.getenv("STACKPILOT_RETENTION_DAYS", "7")))
 HOT_GPU = float(os.getenv("STACKPILOT_GPU_ALERT", "85"))
 DISCOVERY = int(os.getenv("STACKPILOT_DISCOVERY_PORT", "0"))
 HOST = os.getenv("STACKPILOT_HOST", "127.0.0.1")
+OFFLINE_AFTER = max(20, INTERVAL * 3)
 KEY = ""
 nodes = {}
 simulation_jobs = {}
 ai_lock = asyncio.Lock()
+local_models = []
+PRESSURE_THRESHOLDS = {"cpu": 85, "ram": 90, "gpu": 85, "vram": 90, "temperature": HOT_GPU}
 log = logging.getLogger("uvicorn.error")
 
 
@@ -49,18 +55,35 @@ def database():
 def record(device_id, values, ip):
     now = time.time()
     data = {**values, "id": device_id, "seen": now, "ip": ip}
+    previous = nodes.get(device_id)
+    if previous and 0 < (elapsed := now - previous["seen"]) < OFFLINE_AFTER:
+        for counter, rate in (("network_sent", "tx_bytes_per_second"), ("network_received", "rx_bytes_per_second")):
+            before, after = previous.get(counter), data.get(counter)
+            if before is not None and after is not None and after >= before:
+                data[rate] = round((after - before) / elapsed, 1)
     with database() as conn:
-        conn.execute("INSERT INTO readings VALUES (?, ?, ?)", (device_id, now, json.dumps(data)))
+        historical = {key: value for key, value in data.items() if key != "models"}
+        conn.execute("INSERT INTO readings VALUES (?, ?, ?)", (device_id, now, json.dumps(historical)))
     nodes[device_id] = data
 
 
 async def collect():
     while True:
         try:
-            record("local", await asyncio.to_thread(sample), "127.0.0.1")
+            record("local", {**await asyncio.to_thread(sample), "models": local_models}, "127.0.0.1")
         except Exception:
             log.exception("Local telemetry collection failed")
         await asyncio.sleep(INTERVAL)
+
+
+async def collect_models():
+    global local_models
+    while True:
+        try:
+            local_models = await asyncio.to_thread(lemonade_models, BASE)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            local_models = []
+        await asyncio.sleep(30)
 
 
 async def discover():
@@ -81,6 +104,7 @@ async def prune():
     while True:
         with database() as conn:
             conn.execute("DELETE FROM readings WHERE seen < ?", (time.time() - RETENTION * 86400,))
+            conn.execute("DELETE FROM job_runs WHERE finished < ?", (time.time() - RUN_HISTORY_DAYS * 86400,))
         await asyncio.sleep(3600)
 
 
@@ -93,15 +117,17 @@ async def lifespan(app):
         key_file.write_text(secrets.token_urlsafe(32), encoding="ascii")
     KEY = key_file.read_text(encoding="ascii").strip()
     with database() as conn:
+        init_runs(conn)
         conn.execute("CREATE TABLE IF NOT EXISTS readings (device TEXT, seen REAL, data TEXT)")
         conn.execute("CREATE INDEX IF NOT EXISTS device_time ON readings(device, seen)")
+        conn.execute("CREATE INDEX IF NOT EXISTS readings_time ON readings(seen)")
         for device, raw in conn.execute(
             "SELECT r.device, r.data FROM readings r JOIN "
             "(SELECT device, MAX(seen) AS latest FROM readings GROUP BY device) m "
             "ON r.device = m.device AND r.seen = m.latest"
         ):
             nodes[device] = json.loads(raw)
-    tasks = [asyncio.create_task(collect()), asyncio.create_task(prune())]
+    tasks = [asyncio.create_task(task()) for task in (collect, collect_models, prune)]
     if DISCOVERY and HOST != "127.0.0.1":
         tasks.append(asyncio.create_task(discover()))
     try:
@@ -119,7 +145,7 @@ app = FastAPI(title="StackPilot AI", lifespan=lifespan)
 def devices():
     result = []
     for node in nodes.copy().values():
-        online = time.time() - node["seen"] < max(20, INTERVAL * 3)
+        online = time.time() - node["seen"] < OFFLINE_AFTER
         temperature = node.get("temperature")
         warning = "High GPU temperature" if online and temperature is not None and temperature >= HOT_GPU else None
         result.append({**node, "online": online, "warning": warning})
@@ -137,6 +163,64 @@ def history(device_id: str, minutes: int = 60):
             (device_id, cutoff, cutoff, max(1, (time.time() - cutoff) / 100)),
         )
         return [dict(zip(("seen", "cpu", "gpu", "temperature"), row)) for row in rows]
+
+
+@app.get("/api/analytics")
+def analytics(minutes: int = 60):
+    end = time.time()
+    start = end - min(max(minutes, 1), RETENTION * 1440) * 60
+    bucket_count = 100
+    bucket_seconds = (end - start) / bucket_count
+    # Each metric uses its own valid sample count, including for the high-reading share.
+    metrics = PRESSURE_THRESHOLDS
+    aggregates = ", ".join(
+        f"COUNT({metric}), SUM({metric}), MAX({metric}), SUM(CASE WHEN {metric} >= ? THEN 1 ELSE 0 END)"
+        for metric in metrics
+    )
+    readings = {}
+    with database() as conn:
+        rows = conn.execute(f"""
+            WITH samples AS (
+                SELECT device, seen, json_type(data, '$.simulation') = 'object' AS simulated,
+                    json_extract(data, '$.cpu') AS cpu, json_extract(data, '$.ram') AS ram,
+                    json_extract(data, '$.gpu') AS gpu, json_extract(data, '$.temperature') AS temperature,
+                    100.0 * json_extract(data, '$.vram_used') /
+                        NULLIF(json_extract(data, '$.vram_total'), 0) AS vram
+                FROM readings WHERE seen >= ? AND seen < ?
+            )
+            SELECT device, COALESCE(simulated, 0), CAST((seen - ?) / ? AS INTEGER) AS bucket,
+                COUNT(*), MAX(seen), {aggregates}
+            FROM samples GROUP BY device, COALESCE(simulated, 0), bucket ORDER BY bucket
+        """, (start, end, start, bucket_seconds, *metrics.values()))
+        for device, simulated, bucket, count, last_seen, *values in rows:
+            track = readings.setdefault((device, simulated), {
+                "id": device, "simulated": bool(simulated), "samples": 0, "last_seen": last_seen,
+                "metrics": {},
+            })
+            track["samples"] += count
+            track["last_seen"] = max(track["last_seen"], last_seen)
+            for index, metric in enumerate(metrics):
+                samples, total, peak, high = values[index * 4:index * 4 + 4]
+                if not samples:
+                    continue
+                stats = track["metrics"].setdefault(metric, {
+                    "samples": 0, "sum": 0, "peak": peak, "high_samples": 0, "buckets": [],
+                })
+                stats["samples"] += samples
+                stats["sum"] += total
+                stats["peak"] = max(stats["peak"], peak)
+                stats["high_samples"] += high
+                stats["buckets"].append([bucket, total / samples])
+
+    snapshot = nodes.copy()
+    for track in readings.values():
+        track["name"] = snapshot.get(track["id"], {}).get("name", track["id"])
+        for stats in track["metrics"].values():
+            stats["average"] = stats.pop("sum") / stats["samples"]
+    return {
+        "start": start, "end": end, "bucket_count": bucket_count, "thresholds": metrics,
+        "devices": sorted(readings.values(), key=lambda row: (row["simulated"], row["name"].casefold())),
+    }
 
 
 @app.get("/api/headroom")
@@ -177,6 +261,11 @@ class SimulationReading(BaseModel):
     job: SimulationProgress | None = None
 
 
+class InstalledModel(BaseModel):
+    id: str = Field(min_length=1, max_length=150)
+    capabilities: list[Literal["chat", "vision"]] = Field(min_length=1, max_length=2)
+
+
 class AgentReading(GPU):
     model: str = ""
     id: UUID
@@ -185,22 +274,30 @@ class AgentReading(GPU):
     cpu: float = Field(ge=0, le=100)
     cpu_model: str = Field(default="", max_length=150)
     cpu_clock: float | None = Field(default=None, ge=0)
+    cpu_logical: int | None = Field(default=None, gt=0)
     ram: float = Field(ge=0, le=100)
     ram_used: float = Field(ge=0)
     ram_total: float = Field(gt=0)
     disk: float | None = Field(default=None, ge=0, le=100)
+    disk_free_bytes: int | None = Field(default=None, ge=0)
+    disk_total_bytes: int | None = Field(default=None, gt=0)
     uptime: int | None = Field(default=None, ge=0)
     network_sent: int | None = Field(default=None, ge=0)
     network_received: int | None = Field(default=None, ge=0)
     gpus: list[GPU] = Field(default_factory=list, max_length=16)
     simulation: SimulationReading | None = None
+    models: list[InstalledModel] = Field(default_factory=list, max_length=40)
+
+
+def require_agent(request):
+    supplied = request.headers.get("authorization", "")
+    if not hmac.compare_digest(supplied.encode(), ("Bearer " + KEY).encode()):
+        raise HTTPException(401, "Pairing key rejected")
 
 
 @app.post("/api/agent")
 async def report(request: Request):
-    supplied = request.headers.get("authorization", "")
-    if not hmac.compare_digest(supplied.encode(), ("Bearer " + KEY).encode()):
-        raise HTTPException(401, "Pairing key rejected")
+    require_agent(request)
     body = bytearray()
     async for chunk in request.stream():
         if len(body) + len(chunk) > 32768:
@@ -250,6 +347,121 @@ async def queue_simulation_task(task: SimulationTask, request: Request):
     return job
 
 
+def require_controller(request):
+    if request.client.host not in ("127.0.0.1", "::1"):
+        raise HTTPException(403, "This action is available on the controller PC")
+    if request.headers.get("sec-fetch-site") == "cross-site":
+        raise HTTPException(403, "Open the StackPilot dashboard to continue")
+
+
+def insights_snapshot(minutes):
+    end = time.time()
+    start = end - min(max(minutes, 1), 10080, RETENTION * 1440) * 60
+    with database() as conn:
+        findings = pressure(conn, start, end, PRESSURE_THRESHOLDS, OFFLINE_AFTER)
+        runs = run_stats(conn, start, end)
+        oldest, newest, count = conn.execute('''
+            SELECT MIN(seen), MAX(seen), COUNT(*) FROM readings WHERE seen >= ? AND seen <= ?
+            AND COALESCE(json_type(data, '$.simulation'), '') <> 'object'
+        ''', (start, end)).fetchone()
+    names = {node["id"]: node["name"] for node in devices()}
+    for item in findings + runs:
+        item["name"] = names.get(item["device"], item["device"])
+    return {"start": start, "end": end, "first_reading": oldest, "last_reading": newest,
+            "measured_samples": count, "minimum_episode_seconds": MIN_PRESSURE_SECONDS,
+            "findings": findings, "runs": runs}
+
+
+@app.get("/api/insights")
+def insights(minutes: int = 10080):
+    return insights_snapshot(minutes)
+
+
+@app.get("/api/insights/recommendations")
+def recommend(workload: Literal["text", "vision"] = "text"):
+    end = time.time()
+    with database() as conn:
+        history = run_stats(conn, end - RUN_HISTORY_DAYS * 86400, end)
+    active = devices()
+    return {"candidates": recommendations(active, history, workload)[:5], "history_days": RUN_HISTORY_DAYS,
+            "local_models": [model["id"] for model in local_models]}
+
+
+class BenchmarkRequest(BaseModel):
+    model: str = Field(min_length=1, max_length=150)
+
+
+class AgentBenchmark(BenchmarkRequest):
+    id: UUID
+    device_id: UUID
+    elapsed: float = Field(ge=0, le=3600)
+    success: bool
+
+
+@app.post("/api/agent/benchmark")
+async def agent_benchmark(run: AgentBenchmark, request: Request):
+    require_agent(request)
+    device = nodes.get(str(run.device_id))
+    if not device or device.get("simulation"):
+        raise HTTPException(409, "Report the agent telemetry before its benchmark")
+    if not any(model["id"] == run.model for model in device.get("models", [])):
+        raise HTTPException(422, "Report the benchmark model in the agent inventory first")
+    with database() as conn:
+        save_run(conn, str(run.id), str(run.device_id), run.model, "benchmark", run.elapsed, run.success)
+    return {"ok": True}
+
+
+@app.post("/api/insights/benchmark")
+async def benchmark(job: BenchmarkRequest, request: Request):
+    require_controller(request)
+    if not any(model["id"] == job.model for model in local_models):
+        raise HTTPException(422, "Select a model available on the controller")
+    if ai_lock.locked():
+        raise HTTPException(429, "The local inference server is already in use")
+    async with ai_lock:
+        result = await asyncio.to_thread(run_benchmark, BASE, job.model)
+    with database() as conn:
+        save_run(conn, str(uuid4()), "local", job.model, "benchmark", result["elapsed"], result["success"])
+    return result
+
+
+class SummaryRequest(BaseModel):
+    minutes: int = Field(default=10080, ge=1, le=10080)
+    model: str = MODELS[0]
+
+
+@app.post("/api/insights/summary")
+async def summarize_insights(job: SummaryRequest, request: Request):
+    require_controller(request)
+    if job.model not in MODELS:
+        raise HTTPException(422, "Select an assistant model in Settings")
+    if ai_lock.locked():
+        raise HTTPException(429, "The local inference server is already in use")
+    async with ai_lock:
+        snapshot = await asyncio.to_thread(insights_snapshot, job.minutes)
+        if not (snapshot["measured_samples"] or snapshot["runs"]):
+            raise HTTPException(409, "There are no measured readings or jobs in this period")
+        snapshot["findings"] = [item for item in snapshot["findings"] if not item["simulated"]][:12]
+        snapshot["runs"] = sorted(snapshot["runs"], key=lambda run: -(run["failed"] + run["succeeded"]))[:15]
+        context = dict(snapshot)
+        for field in ("start", "end", "first_reading", "last_reading"):
+            timestamp = context[field]
+            context[field] = datetime.fromtimestamp(timestamp, timezone.utc).isoformat() if timestamp is not None else None
+        context["current_text_recommendations"] = (await asyncio.to_thread(recommend))["candidates"][:3]
+        try:
+            answer, engine = await asyncio.to_thread(ask, (
+                "Write a short report for the requested period. Describe measurement coverage and the most significant "
+                "observed resource pressure. Treat pressure as a possible bottleneck, not proof of cause. Mention measured "
+                "job results and suggest one specific next action. Qualify gaps and do not invent workloads or benchmarks. "
+                "Avoid comparing normal assistant requests as benchmarks. When suggesting a device or model, use only "
+                "the current candidates and distinguish current availability from historical results."
+            ), job.model, context)
+        except (OSError, ValueError, KeyError, IndexError, RuntimeError):
+            log.exception("Local report request failed")
+            raise HTTPException(503, "Local AI unavailable. The measured report is still available.") from None
+    return {"answer": answer, "engine": engine, "start": snapshot["start"], "end": snapshot["end"]}
+
+
 class Question(BaseModel):
     question: str = Field(min_length=1, max_length=1200)
     model: str = MODELS[0]
@@ -269,14 +481,23 @@ async def chat(question: Question, request: Request):
     for node in devices()[:12]:
         trend = history(node["id"], 60)
         context.append({**node, "recent_hour": trend[-8:]})
+    started = time.monotonic()
+    success = False
     async with ai_lock:
         try:
             answer, engine = await asyncio.to_thread(
                 ask, question.question, question.model, {"devices": context, "gpu_headroom": headroom()}
             )
+            success = True
         except (OSError, ValueError, KeyError, IndexError, RuntimeError):
             log.exception("Local assistant request failed")
             raise HTTPException(503, "Local AI unavailable. Check that Lemonade is running and the model is installed.") from None
+        finally:
+            try:
+                with database() as conn:
+                    save_run(conn, str(uuid4()), "local", question.model, "assistant", time.monotonic() - started, success)
+            except sqlite3.Error:
+                log.exception("Could not save assistant run history")
     return {"answer": answer, "engine": engine}
 
 

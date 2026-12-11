@@ -4,17 +4,34 @@ Monitor. Analyze. Optimize.
 
 ## Start the dashboard
 
-1. Run `Setup.cmd`.
-2. Run `Start.cmd` and leave its window open.
-3. Open http://127.0.0.1:8080/.
+- **Windows:** Double-click `Start.cmd`. It runs setup on first launch.
+- **macOS:** Double-click `Start StackPilot.command` in Finder. On a new Mac, install Python 3.12 or newer first.
 
-The dashboard starts in live mode. Open **Settings → Simulated demo** for four sample machines. The AI assistant uses live telemetry in either view. Open a device panel for details or use **Analytics** and the history selector. Whole-system power and unavailable readings display N/A. Check **Energy** for measured NVIDIA board power.
+The launcher opens StackPilot in your default browser. If it starts the controller, leave that terminal window open while you use the dashboard. Opening the launcher again reuses the running controller. You can create a desktop shortcut to `Start.cmd` or a Finder alias to `Start StackPilot.command`.
+
+Theme, selected model, simulation mode and history range are saved in the current browser profile. Recorded telemetry is stored by the controller in `data/telemetry.sqlite3` and retained according to the configured retention period.
+
+The dashboard starts in live mode. Open **Settings → Show sample dashboard** to show four preset devices. **Device capacity**, **History**, and the AI assistant use telemetry from the controller and connected agents. In **History**, select a time range, device and metric. Open a device for available measurements such as power. Expand **Technical details** for disk and network data. Network rates use the change in host byte counters between consecutive reports.
+
+## Bottlenecks, weekly report and model recommendations
+
+Open **History** to see potential bottlenecks, run timings, and device and model recommendations. An episode requires at least 60 seconds of consecutive high readings. Missing samples break an episode. Thresholds indicate resource pressure. Measured and simulated findings are labeled separately.
+
+Choose **Last 7 days** or **Last 15 minutes** and select **Generate AI summary** to run the local assistant on the measured report. The report displays the recorded time range. Start Lemonade and choose an installed assistant model in **Settings** first.
+
+For a reproducible comparison, choose **Text**, get a recommendation, then select an installed controller model and click **Run text benchmark**. On a paired Windows PC with Lemonade running, start the same text benchmark from a second terminal:
+
+```powershell
+.\Start-Agent.cmd --controller http://CONTROLLER-IP:8080 --benchmark-model Qwen3.5-2B-Text-GGUF
+```
+
+Replace the model name with one installed on that PC. Keep the regular agent running to receive live recommendations. The benchmark records elapsed request time, including model loading when it occurs, and whether Lemonade returned text. StackPilot uses up to 30 days of results to rank compatible online devices, with current load and failures included. Image understanding recommendations come from reported model capabilities and current load. Apply a recommendation by selecting the suggested model on the chosen PC.
 
 ## Connect simulated AMD devices
 
-Start the controller and leave **Simulated demo** unchecked. In a separate terminal in the project folder run `python simulate_amd.py`. The Ryzen laptop, Radeon desktop and Radeon workstation join the live dashboard one by one. Use `--profile laptop`, `--profile desktop` or `--profile workstation` to connect one device on cue. Use `--stagger 8` to change the gap between joins. Stop an agent with Ctrl+C. Its device becomes offline after the controller's heartbeat timeout.
+Start the controller and leave **Show sample dashboard** unchecked. In a separate terminal in the project folder run `python simulate_amd.py`. The Ryzen laptop, Radeon desktop and Radeon workstation join the live dashboard one by one. Use `--profile laptop`, `--profile desktop` or `--profile workstation` to connect one device on cue. Use `--stagger 8` to change the gap between joins. Stop an agent with Ctrl+C. Its device becomes offline after the controller's heartbeat timeout.
 
-Open a simulated device and select **Run test task** to send it a 480-token workload. The agent reports job progress and changing GPU telemetry until the task completes. Hardware, timing and token counts are synthetic. Test tasks are stored in memory and can only be started from the controller PC.
+Select **Run simulated task** next to a connected simulated device to send it a 480-token workload. The device row shows when the test is queued, running and completed. The agent reports changing GPU telemetry during the test. Hardware, timing and token counts are synthetic. Test tasks are stored in memory and can only be started from the controller PC.
 
 For integration, find simulated devices in `GET /api/devices` by their `simulation` field. Send `POST /api/simulation/tasks` with `{"device_id": "<device UUID>", "tokens": 480}` and read `GET /api/simulation/tasks` for queued, running and completed states. Each device handles one test task at a time.
 
