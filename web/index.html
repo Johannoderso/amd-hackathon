@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StackPilot AI</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<div class="layout">
+  <aside class="glass sidebar">
+    <div class="brand"><svg viewBox="0 0 52 42" aria-hidden="true"><defs><linearGradient id="ribbon" x2="1" y2="1"><stop stop-color="#ffbf68"/><stop offset=".55" stop-color="#fb7929"/><stop offset="1" stop-color="#a7311c"/></linearGradient></defs><path fill="url(#ribbon)" d="M2 32C10 22 17 2 32 2c12 0 19 10 18 21-1 10-8 12-17 8-7-3-10-4-15 2C11 43-3 40 2 32Z"/><path fill="#8f301b" opacity=".45" d="M16 35C25 25 27 9 35 4c-9 10-3 21 3 28-10-2-14-6-22 3Z"/></svg>StackPilot AI</div>
+    <nav id="nav" aria-label="Dashboard"></nav>
+    <div class="connection" id="status" role="status">Connecting</div>
+  </aside>
+  <main>
+    <header>
+      <div><h1 id="title">Infrastructure Overview</h1><p id="subtitle">Your AI compute stack at a glance</p></div>
+      <label class="period"><span class="sr">History range</span><select id="range"><option value="15">Last 15 Minutes</option><option value="60" selected>Last Hour</option><option value="1440">Last 24 Hours</option></select></label>
+    </header>
+    <div id="summary" class="summary"></div>
+    <section id="content" aria-label="Dashboard content"></section>
+  </main>
+  <aside class="glass assistant" aria-labelledby="assistant-title">
+    <h2 id="assistant-title"><span class="spark">✧</span> AI Assistant</h2>
+    <div id="messages" role="log" aria-live="polite">
+      <div class="message"><strong>Analyze your stack</strong><p>Ask about hardware health, recent trends, or which device has room for another workload.</p></div>
+    </div>
+    <button id="analyze" class="suggestion" type="button">Which device has the most headroom?</button>
+    <form id="chat"><input id="question" aria-label="Ask StackPilot AI" placeholder="Ask StackPilot AI…" maxlength="1200" required><button aria-label="Send question" title="Send question">➤</button></form>
+  </aside>
+</div>
+<dialog id="detail"><div id="detail-body"></div><form method="dialog"><button class="control">Close</button></form></dialog>
+</body>
+</html>
+
