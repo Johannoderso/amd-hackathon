@@ -41,6 +41,8 @@ Select **Run simulated task** next to a connected simulated device to send it a 
 
 For integration, find simulated devices in `GET /api/devices` by their `simulation` field. Send `POST /api/simulation/tasks` with `{"device_id": "<device UUID>", "tokens": 480}` and read `GET /api/simulation/tasks` for queued, running and completed states. Each device handles one test task at a time.
 
+Open **Device capacity** and select **Send task to N devices** to split one 960-token task across every free simulated device. Each device receives a share in proportion to its simulated throughput. For integration, send `POST /api/simulation/tasks/distributed` with `{"tokens": 960}`. Add `"device_ids": ["<UUID>", "<UUID>"]` to choose the targets. The request needs at least two free simulated devices. Jobs from one distributed task share a `group` value in `GET /api/simulation/tasks`.
+
 ## Local assistant
 
 Start the existing Lemonade server with the required model already available. The default API base is `http://localhost:13305/api/v1`. Change it with `STACKPILOT_LEMONADE` if Lemonade runs on a separate machine. StackPilot uses the installed GAIA SDK's inference client when available. Set `STACKPILOT_AI_ENGINE=lemonade` to call Lemonade directly. Select a model in the dashboard settings. Chat is served only to browsers on the controller PC.

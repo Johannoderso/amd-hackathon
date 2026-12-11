@@ -483,6 +483,37 @@ async def summarize_insights(job: SummaryRequest, request: Request):
     return {"answer": answer, "engine": engine, "start": snapshot["start"], "end": snapshot["end"]}
 
 
+class DistributedTask(BaseModel):
+    device_ids: list[UUID] | None = Field(default=None, min_length=2, max_length=16)
+    tokens: int = Field(default=960, ge=240, le=8000)
+
+
+@app.post("/api/simulation/tasks/distributed", status_code=201)
+async def queue_distributed_task(task: DistributedTask, request: Request):
+    """Split one test task across several simulated devices in proportion to their throughput."""
+    require_controller(request)
+    free = {node["id"]: node for node in devices() if node.get("simulation") and node["online"]
+            and simulation_jobs.get(node["id"], {"state": "completed"})["state"] == "completed"}
+    if task.device_ids is None:
+        targets = list(free.values())
+    else:
+        wanted = dict.fromkeys(str(device_id) for device_id in task.device_ids)
+        if any(device_id not in free for device_id in wanted):
+            raise HTTPException(409, "Every target must be an online simulated device without a test task")
+        targets = [free[device_id] for device_id in wanted]
+    if len(targets) < 2:
+        raise HTTPException(409, "A distributed task needs at least two free simulated devices")
+    speeds = [node["simulation"]["tokens_per_second"] for node in targets]
+    shares = [max(1, task.tokens * speed // sum(speeds)) for speed in speeds]
+    shares[speeds.index(max(speeds))] += task.tokens - sum(shares)
+    group = str(uuid4())
+    jobs = [{"id": str(uuid4()), "device_id": node["id"], "tokens": share, "state": "queued",
+             "group": group, "group_tokens": task.tokens} for node, share in zip(targets, shares)]
+    for job in jobs:
+        simulation_jobs[job["device_id"]] = job
+    return {"id": group, "tokens": task.tokens, "jobs": jobs}
+
+
 class Question(BaseModel):
     question: str = Field(min_length=1, max_length=1200)
     model: str = MODELS[0]
