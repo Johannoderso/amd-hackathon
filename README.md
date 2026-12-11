@@ -33,7 +33,7 @@ Replace the model name with one installed on that PC. Keep the regular agent run
 
 For the projector, open **AMD Demo Mode → Start failover demo**. When the stage says **Your move**, choose **Trigger heat spike**. The Ryzen 7 enters a simulated thermal hold, and the Ryzen 9 finishes the reassigned festival task. **Replay** resets the stage. This prepared replay runs on the controller alone. Press **Full screen** in AMD Demo Mode before opening the stage to fill the display.
 
-Open **AMD Demo Mode** to run the festival scenario. **Plan with local AI** sends the current brief to the configured local model and displays its tasks and response draft. **Replay festival example** loads a prepared scenario without a model server. **Trigger heat spike** puts the simulated Ryzen 7 desktop on thermal hold and reroutes its assigned work. With the virtual agents connected, **Run routed simulation** sends each assignment to its selected agent as a 240-token simulated workload and displays actual job transitions. The agents simulate workload rather than running model inference. **View measured history** opens the controller's recorded data.
+Open **AMD Demo Mode** to run the festival scenario. **Plan & run locally** sends the current brief to the configured local model, maps its tasks to the AMD profiles and executes each task at the controller. Task results appear as they complete. The AMD assignment is a simulation. The results are real model output. **Replay festival example** loads the prepared scenario without a model server. **Trigger heat spike** puts the simulated Ryzen 7 desktop on thermal hold and reroutes its assigned work. **Run tasks on controller** executes the active route. **Test virtual agents** sends each assignment as a synthetic 240-token workload to the connected agents and shows their state changes. **View measured history** opens the controller's recorded data.
 
 ## Connect simulated AMD devices
 
@@ -48,6 +48,8 @@ Open **Device capacity** and select **Send task to N devices** to split one 960-
 ## Local assistant
 
 Start the existing Lemonade server with the required model already available. The default API base is `http://localhost:13305/api/v1`. Change it with `STACKPILOT_LEMONADE` if Lemonade runs on a separate machine. StackPilot uses the installed GAIA SDK's inference client when available. Set `STACKPILOT_AI_ENGINE=lemonade` to call Lemonade directly. Select a model in the dashboard settings. Chat is served only to browsers on the controller PC.
+
+For a different OpenAI-compatible local model server, set `STACKPILOT_AI_ENGINE=openai`, set `STACKPILOT_LEMONADE` to its `/v1` URL and set `STACKPILOT_MODEL_OVERRIDE` to the server's model identifier. The override applies to assistant chat and demo planning and execution. This mode sends a JSON schema when asking for a plan.
 
 ## Add a Windows agent
 

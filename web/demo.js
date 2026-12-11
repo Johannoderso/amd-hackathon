@@ -7,6 +7,8 @@ let amdLoading = false;
 let amdRequest = 0;
 let amdDispatching = false;
 let amdPlanning = false;
+let amdExecuting = false;
+let amdPlanBrief = "";
 
 async function demoRequest(url, options) {
   const response = await fetch(url, options);
@@ -47,10 +49,12 @@ function renderAmdPlan() {
   syncAmdWorkers();
 }
 
-function showAmdPlan(plan) {
+function showAmdPlan(plan,brief=amdExample.prompt) {
   amdPlan = plan;
+  amdPlanBrief = brief;
   amdIncident = false;
   $("demo-execution").hidden = true;
+  $("demo-answers").hidden = true;
   $("demo-status").textContent = `Plan source · ${plan.source}`;
   renderAmdPlan();
 }
@@ -67,11 +71,90 @@ function syncAmdWorkers() {
   $("demo-workers").textContent = ready
     ? "Connected agents run a 240-token simulated workload per assignment."
     : "Connect the required agents with simulate_amd.py to run this plan.";
-  $("demo-dispatch").disabled = !ready || amdDispatching || amdPlanning;
-  $("demo-incident").disabled = amdDispatching;
-  $("demo-run").disabled = amdDispatching || amdPlanning;
-  $("demo-replay").disabled = amdDispatching;
+  const busy = amdDispatching || amdPlanning || amdExecuting;
+  $("demo-dispatch").disabled = !ready || busy;
+  $("demo-execute").disabled = busy;
+  $("demo-incident").disabled = amdDispatching || amdExecuting;
+  $("demo-run").disabled = busy;
+  $("demo-replay").disabled = amdDispatching || amdExecuting;
 }
+
+function appendLocalResult(container,task,device){
+  const item=document.createElement("article");
+  item.className="amd-local-result";
+  const heading=document.createElement("h4");
+  heading.textContent=task.title;
+  const state=document.createElement("small");
+  const answer=document.createElement("p");
+  const setState=text=>{state.textContent=`${device} · ${text}`;};
+  setState("Queued locally");
+  item.append(heading,state,answer);
+  container.append(item);
+  return {setState,answer};
+}
+
+async function executeAmdPlan(){
+  if(amdExecuting || amdDispatching || !amdPlan) return;
+  amdExecuting=true;
+  syncAmdWorkers();
+  const scene=amdIncident?amdPlan.incident:amdPlan.normal;
+  const deviceNames=new Map(scene.nodes.map(node=>[node.id,node.cpu]));
+  const status=$("demo-local-status");
+  const container=$("demo-local-results");
+  container.replaceChildren();
+  $("demo-answers").hidden=false;
+  const items=scene.tasks.map(task=>appendLocalResult(container,task,deviceNames.get(task.device)||"Unassigned"));
+  status.textContent="Starting tasks on the local model…";
+  let completed=0, failed=false;
+  const accept=line=>{
+    if(!line.trim()) return;
+    const event=JSON.parse(line);
+    const item=items[event.index];
+    if(!item) return;
+    if(event.state==="running"){
+      item.setState("Running on controller");
+      status.textContent=`Local model · ${event.model} · ${completed}/${items.length} completed`;
+    }else if(event.state==="completed"){
+      item.setState(Number.isFinite(event.tokens)?`Completed locally · ${number.format(event.tokens)} tokens`:"Completed locally");
+      item.answer.textContent=event.output;
+      completed++;
+    }else if(event.state==="failed"){
+      item.setState("Local run failed");
+      item.answer.textContent=event.message;
+      failed=true;
+    }
+  };
+  try{
+    const response=await fetch("/api/demo/execute",{
+      method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+        question:amdPlanBrief, model, incident:amdIncident,
+        tasks:scene.tasks.map(({title,profile})=>({title,profile})),
+      }),
+    });
+    if(!response.ok){
+      const error=await response.json();
+      throw new Error(typeof error.detail==="string"?error.detail:"Could not start the local model.");
+    }
+    let remaining="";
+    const chunks=response.body.pipeThrough(new TextDecoderStream());
+    for await(const chunk of chunks){
+      const lines=(remaining+chunk).split("\n");
+      remaining=lines.pop();
+      lines.forEach(accept);
+    }
+    accept(remaining);
+    for(const item of items.slice(completed+(failed?1:0))) item.setState("Skipped");
+    status.textContent=completed===items.length?`All ${completed} tasks completed locally.`:`Completed ${completed}/${items.length} locally. ${failed?"A model request failed.":"The response ended early."}`;
+  }catch(error){
+    for(const item of items.slice(completed)) item.setState("Interrupted");
+    status.textContent=error.message;
+  }finally{
+    amdExecuting=false;
+    syncAmdWorkers();
+  }
+}
+
+$("demo-execute").addEventListener("click",executeAmdPlan);
 
 async function runAmdTask(node, showState) {
   const job = await demoRequest("/api/simulation/tasks", {
@@ -91,7 +174,7 @@ async function runAmdTask(node, showState) {
 }
 
 $("demo-dispatch").addEventListener("click", async () => {
-  if (amdDispatching || !amdPlan) return;
+  if (amdDispatching || amdExecuting || !amdPlan) return;
   const scene = amdIncident ? amdPlan.incident : amdPlan.normal;
   const workers = amdWorkers();
   if (scene.tasks.some(task => !workers.has(task.device))) return;
@@ -155,7 +238,7 @@ async function loadAmdDemo() {
 $("demo-form").addEventListener("submit", async event => {
   event.preventDefault();
   const question = $("demo-prompt").value.trim();
-  if (!question || !amdExample || amdDispatching || amdPlanning) return;
+  if (!question || !amdExample || amdDispatching || amdPlanning || amdExecuting) return;
   const request = ++amdRequest;
   amdPlanning = true;
   syncAmdWorkers();
@@ -164,7 +247,11 @@ $("demo-form").addEventListener("submit", async event => {
     const plan = await demoRequest("/api/demo/plan", {
       method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({question, model}),
     });
-    if (request === amdRequest) showAmdPlan(plan);
+    if (request === amdRequest){
+      amdPlanning=false;
+      showAmdPlan(plan,question);
+      await executeAmdPlan();
+    }
   } catch (error) {
     if (request === amdRequest) $("demo-status").textContent = `${error.message} The displayed plan is the previous result.`;
   } finally {
@@ -173,7 +260,7 @@ $("demo-form").addEventListener("submit", async event => {
 });
 
 $("demo-replay").addEventListener("click", () => {
-  if (!amdExample || amdDispatching) return;
+  if (!amdExample || amdDispatching || amdExecuting) return;
   amdRequest++;
   amdPlanning = false;
   $("demo-prompt").value = amdExample.prompt;
@@ -183,6 +270,7 @@ $("demo-replay").addEventListener("click", () => {
 $("demo-incident").addEventListener("click", () => {
   amdIncident = !amdIncident;
   $("demo-execution").hidden = true;
+  $("demo-answers").hidden = true;
   renderAmdPlan();
 });
 

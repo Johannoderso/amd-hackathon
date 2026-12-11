@@ -22,6 +22,17 @@ PROFILES = {
 PROFILES_LOAD = {'laptop': 24, 'desktop': 36, 'workstation': 28}
 WORKLOADS = {'light': 2, 'standard': 6, 'heavy': 14}
 THERMAL_LIMIT = 85
+PLAN_SCHEMA = {
+    'type': 'object', 'additionalProperties': False, 'required': ['tasks', 'draft'],
+    'properties': {
+        'tasks': {'type': 'array', 'minItems': 1, 'maxItems': 3, 'items': {
+            'type': 'object', 'additionalProperties': False, 'required': ['title', 'profile'],
+            'properties': {'title': {'type': 'string', 'minLength': 3, 'maxLength': 75},
+                           'profile': {'type': 'string', 'enum': list(WORKLOADS)}},
+        }},
+        'draft': {'type': 'string', 'minLength': 10, 'maxLength': 450},
+    },
+}
 PRESET = (
     'We have 20 minutes before the campus festival opens. Hall A is closed after a water leak. '
     '600 visitors are expected, Hall B holds 400 and the courtyard holds 300. Rain starts at 18:30. '

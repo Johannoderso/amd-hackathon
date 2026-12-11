@@ -4,9 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>StackPilot AI</title>
-<link rel="stylesheet" href="/style.css?v=stage-failover">
-<script src="/app.js?v=amd-demo" defer></script>
-<script src="/demo.js?v=stage-replay" defer></script>
+<link rel="stylesheet" href="/style.css?v=local-tasks">
+<script src="/live.js" defer></script>
+<script src="/app.js?v=local-tasks" defer></script>
+<script src="/demo.js?v=local-tasks" defer></script>
 </head>
 <body>
 <div class="layout">
@@ -22,11 +23,11 @@
       <label id="history-range" class="period" hidden><span class="sr">History range</span><select id="range"><option value="15">Last 15 Minutes</option><option value="60" selected>Last Hour</option><option value="1440">Last 24 Hours</option></select></label>
     </header>
     <div id="summary" class="summary"></div>
+    <section id="content" aria-label="Dashboard content"></section>
     <section id="activity" class="surface" aria-labelledby="activity-title">
       <h2 id="activity-title">Measured activity · Last 24 hours</h2>
       <div id="activity-values"><p>Loading measured activity…</p></div>
     </section>
-    <section id="content" aria-label="Dashboard content"></section>
     <section id="amd-demo" class="amd-demo" aria-labelledby="demo-title" hidden>
       <div class="amd-demo-hero">
         <div><p class="amd-kicker">AMD Ryzen · Radeon</p><h2 id="demo-title">Festival under pressure</h2><p>Hall A just closed. Plan the response across an AMD fleet, then take a device out of play.</p></div>
@@ -39,7 +40,7 @@
         <label for="demo-prompt">Scenario brief</label>
         <textarea id="demo-prompt" rows="4" maxlength="1200" required placeholder="Describe a workload to plan…"></textarea>
         <div class="amd-actions">
-          <button id="demo-run" type="submit" class="control amd-launch">Plan with local AI</button>
+          <button id="demo-run" type="submit" class="control amd-launch">Plan &amp; run locally</button>
           <button id="demo-replay" type="button" class="control">Replay festival example</button>
         </div>
         <p id="demo-status" role="status">Loading demo fleet…</p>
@@ -50,9 +51,18 @@
         <div id="demo-nodes" class="amd-fleet"></div>
         <div id="demo-routes" class="surface amd-panel" aria-live="polite"></div>
         <div class="surface amd-panel">
-          <button id="demo-dispatch" type="button" class="control" disabled>Run routed simulation</button>
+          <div class="amd-actions">
+            <button id="demo-execute" type="button" class="control amd-launch" disabled>Run tasks on controller</button>
+            <button id="demo-dispatch" type="button" class="control amd-secondary" disabled>Test virtual agents</button>
+          </div>
           <p id="demo-workers"></p><p id="demo-execution" role="status" hidden></p>
         </div>
+        <section id="demo-answers" class="surface amd-panel" aria-labelledby="demo-answers-title" hidden>
+          <h3 id="demo-answers-title">Task results</h3>
+          <p>Assignments are shown on the AMD profiles. Inference runs on the controller.</p>
+          <p id="demo-local-status" role="status"></p>
+          <div id="demo-local-results"></div>
+        </section>
         <div class="surface amd-panel"><h3>Response draft</h3><p id="demo-draft"></p></div>
       </section>
       <details class="surface amd-panel amd-week" id="demo-week" hidden>
@@ -66,8 +76,8 @@
           <form method="dialog"><button class="control" type="submit">Exit stage</button></form>
         </header>
         <div class="stage-signal" role="status"><span id="stage-headline"></span><p id="stage-summary"></p></div>
-        <div id="stage-fleet" class="stage-fleet"></div>
         <div id="stage-route" class="stage-route" hidden></div>
+        <div id="stage-fleet" class="stage-fleet"></div>
         <footer class="stage-footer">
           <button id="stage-trigger" type="button" class="control amd-launch">Trigger heat spike</button>
           <button id="stage-replay" type="button" class="control">Replay</button>

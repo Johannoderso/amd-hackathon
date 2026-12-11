@@ -17,8 +17,15 @@ const paths = {
 const colors = ["#ffa454","#ceb0ff","#91cfff","#deaaff","#d6c1ae","#ffb65c","#ffc3a0","#ded1c2"];
 const icon = (name,color="currentColor") => `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name]}</svg>`;
 const escapeHtml = value => String(value ?? "N/A").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const fmt = (n, digits=0) => Number.isFinite(n) ? n.toFixed(digits) : "N/A";
-const unit = (n,s,d=0) => Number.isFinite(n) ? fmt(n,d) + s : "N/A";
+const measurementFormats=new Map();
+function fmt(n,digits=0){
+  if(!Number.isFinite(n)) return "N/A";
+  if(!measurementFormats.has(digits)) measurementFormats.set(digits,new Intl.NumberFormat(undefined,{
+    minimumFractionDigits:digits,maximumFractionDigits:digits,
+  }));
+  return measurementFormats.get(digits).format(n);
+}
+const unit = (n,s,d=0) => Number.isFinite(n) ? fmt(n,d) + (s==="%"?"\u202f%":s) : "N/A";
 function bytes(value, suffix="") {
   if(!Number.isFinite(value)) return null;
   const scale=Math.min(3,Math.max(0,Math.floor(Math.log2(Math.max(1,value))/10)));
@@ -262,24 +269,29 @@ function memory(label,used,total){
   return `<div class="mem"><span><b>${label}</b><span>${fmt(Math.max(0,total-used),1)} of ${fmt(total,1)} GiB free</span></span><div class="bar" title="${unit(percent,"%")} used"><i style="width:${Math.max(0,Math.min(100,percent))}%"></i></div></div>`;
 }
 function nodeCard(node){
-  const gauges=[["CPU",node.cpu],["GPU",node.gpu]]
-    .filter(([,value])=>Number.isFinite(value)).map(([label,value])=>gauge(label,value)).join("");
+  const gauges=[["CPU","cpu"],["GPU","gpu"],["NPU","npu"]]
+    .filter(([,key])=>Number.isFinite(node[key])).map(([label,key])=>
+      `<div class="node-gauge">${gauge(label,node[key])}${liveTrend(node,key,"pp")}</div>`).join("");
   const id=escapeHtml(node.id), name=escapeHtml(deviceName(node.name));
   const status=node.online?(joinedDevices.get(node.id)>Date.now()?"Just connected":"Online"):"Offline";
   const task=node.simulation?simulationState(node):null;
-  return `<article class="node" aria-label="${name}">
-  <button type="button" class="name device-detail" data-device="${id}" aria-label="Details for ${name}">${icon("Stacks","#ffba71")}<span><b title="${escapeHtml(node.name)}">${name}</b><span class="online ${node.online?"":"offline"}"><i class="dot"></i>${status}</span>${node.simulation?'<small class="node-kind">Simulated</small>':""}</span></button>
-  <div class="gauges">${gauges}</div>
-  <div>${memory("VRAM",gib(node.vram_used),gib(node.vram_total)) || memory("RAM",node.ram_used,node.ram_total)}</div>
-  <div class="device-actions">
-    ${node.online && node.warning?`<span class="hot">${escapeHtml(node.warning)}</span>`:""}
-    ${task?`<button type="button" class="control" data-run-task="${id}" aria-label="Run simulated task on ${name}" ${task.disabled?"disabled":""}>Run simulated task</button><small>${escapeHtml(task.label || `${testTokens} simulated tokens`)}</small>`:""}
-  </div></article>`;
+  return `<article class="node telemetry-node" aria-label="${name}">
+    <div class="node-identity">
+      <button type="button" class="name device-detail" data-device="${id}" aria-label="Details for ${name}">${icon("Stacks","#ffba71")}<span><b title="${escapeHtml(node.name)}">${name}</b><span class="online ${node.online?"":"offline"}"><i class="dot"></i>${status}</span>${node.simulation?'<small class="node-kind">Simulated</small>':""}</span></button>
+      <div class="device-actions">
+        ${node.online && node.warning?`<span class="hot">${escapeHtml(node.warning)}</span>`:""}
+        ${task?`<button type="button" class="control node-test" data-run-task="${id}" aria-label="Run simulated task on ${name}" ${task.disabled?"disabled":""}><span aria-hidden="true">▷</span> Run test</button>${task.label?`<small>${escapeHtml(task.label)}</small>`:""}`:""}
+      </div>
+    </div>
+    <div class="node-load"><div class="gauges">${gauges}</div>
+      ${memory("RAM",node.ram_used,node.ram_total)}${memory("VRAM",gib(node.vram_used),gib(node.vram_total))}
+    </div>
+    ${renderLiveChart(node)}${liveNodeMetrics(node)}
+  </article>`;
 }
 
 function render(){
-  const nodes=real, online=nodes.filter(n=>n.online);
-  const simulated=nodes.filter(node=>node.simulation).length;
+  const nodes=real;
   const warnings=nodes.filter(n=>n.warning || !n.online);
   $("title").textContent=page;
   $("history-range").hidden=page!=="History";
@@ -293,8 +305,7 @@ function render(){
   $("summary").hidden=page!=="Devices";
   $("activity").hidden=page!=="Devices";
   if(page==="Devices") renderActivity();
-  renderMarkup("summary",`<div class="stat">${icon("Stacks","#bee577")}<div><b>${online.length} / ${nodes.length}</b><small>Devices online${simulated?` · ${simulated} simulated`:""}</small></div></div>
-    ${warnings.length?`<button type="button" class="stat" data-page="Alerts">${icon("Alerts","#ffc3a0")}<div><b>${warnings.length}</b><small>${warnings.length===1?"Active alert":"Active alerts"}</small></div></button>`:""}`);
+  if(page==="Devices") renderMarkup("summary",liveSummary(nodes,warnings));
   let html="";
   if (page==="Devices") html=nodes.length?`<div class="nodes">${nodes.map(nodeCard).join("")}</div>`:'<div class="surface empty">Waiting for devices…</div>';
   if (page==="Device capacity") html=renderCapacity();
@@ -503,6 +514,7 @@ async function refresh(){
     }
     real=readings;
     readingsLoaded=true;
+    await updateLiveReadings(readings,page==="Devices");
     if(real.some(node=>node.simulation)){
       try{
         const previous=simulationTasks;
@@ -596,7 +608,7 @@ $("chat").addEventListener("submit",async event=>{
   try{
     const reply=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({question,model})});
     const result=await reply.json();pending.remove();
-    message(reply.ok?result.answer:(typeof result.detail==="string"?result.detail:"The assistant could not answer."),"bot",reply.ok?result.engine:null);
+    message(reply.ok?result.answer:(typeof result.detail==="string"?result.detail:"The assistant could not answer."),"bot",reply.ok?[result.engine,result.model].filter(Boolean).join(" · "):null);
   }catch{pending.textContent="The controller could not be reached.";}
   finally{busy=false;nextActivity=0;$("chat").querySelector("button").disabled=false;}
 });
