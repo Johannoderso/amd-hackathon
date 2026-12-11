@@ -47,6 +47,7 @@ let page="Devices", real=[], demo=localStorage.getItem("stackpilot-demo")==="tru
 let simulationTasks=[], readingsLoaded=false;
 const pendingTasks=new Set(), taskErrors=new Map();
 const testTokens=480;
+let distributedGroup=null, distributedPending=false, distributedError="";
 const joinedDevices=new Map();
 let model=localStorage.getItem("stackpilot-model") || "Qwen3.5-4B-GGUF";
 let theme=localStorage.getItem("stackpilot-theme") || "dark";
@@ -312,7 +313,7 @@ function renderMarkup(id,html){
 function renderCapacity(){
   const list=headroom?.length?`<dl>${headroom.map(row=>`<dt>${escapeHtml(deviceName(row.device))}${row.simulated?" (simulated)":""} · ${escapeHtml(row.gpu)}</dt><dd>${unit(row.free_gib," GiB VRAM free",1)} · ${unit(row.gpu_load,"% GPU load")}</dd>`).join("")}</dl>`:
     `<p>${headroom===null?"Loading connected GPU readings…":headroom===false?"Could not load GPU readings. Retrying automatically…":"No online GPU candidates with free VRAM and current readings."}</p>`;
-  return `<div class="surface"><p>Connected GPUs ranked by free VRAM, then by lower GPU load.</p>${list}</div>`;
+  return `<div class="surface"><p>Connected GPUs ranked by free VRAM, then by lower GPU load.</p>${list}</div>`+distributedPanel();
 }
 function renderDetails(node){
   const reading = (value,suffix="",digits=0) => Number.isFinite(value)?unit(value,suffix,digits):null;
@@ -370,6 +371,39 @@ function renderSimulationControls(node){
   if($("simulation-status").textContent!==state) $("simulation-status").textContent=state;
 }
 
+function distributedPanel(){
+  const simulated=real.filter(node=>node.simulation);
+  if(demo || !simulated.length) return "";
+  const busy=id=>simulationTasks.some(task=>task.device_id===id && task.state!=="completed");
+  const free=simulated.filter(node=>node.online && !busy(node.id));
+  const groupId=distributedGroup || simulationTasks.findLast(task=>task.group)?.group;
+  const jobs=simulationTasks.filter(task=>task.group && task.group===groupId);
+  const running=jobs.filter(job=>job.state!=="completed").length;
+  const state=distributedError || (running?`Task running on ${running} devices`:free.length<2?"Needs at least two free simulated devices":"Ready");
+  const name=id=>deviceName(real.find(node=>node.id===id)?.name || "Unknown device");
+  return `<div class="surface"><h2>Distributed test task</h2><p>Send one 960-token task to every free simulated device. Each device receives a share in proportion to its simulated throughput. Hardware, timing and token counts are synthetic.</p><button id="distributed-run" class="control" type="button" ${distributedPending || free.length<2?"disabled":""}>Send task to ${free.length} devices</button><p role="status">${escapeHtml(state)}</p>${jobs.length?`<dl>${jobs.map(job=>`<dt>${escapeHtml(name(job.device_id))}</dt><dd>${job.tokens} of ${job.group_tokens} tokens · ${escapeHtml(job.state)}</dd>`).join("")}</dl>`:""}</div>`;
+}
+async function runDistributedTask(){
+  if(distributedPending) return;
+  distributedPending=true;
+  distributedError="";
+  render();
+  try{
+    const response=await fetch("/api/simulation/tasks/distributed",{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({tokens:960})});
+    const result=await response.json();
+    if(!response.ok) throw new Error(typeof result.detail==="string"?result.detail:"Could not start the distributed task.");
+    distributedGroup=result.id;
+    const targets=new Set(result.jobs.map(job=>job.device_id));
+    simulationTasks=[...simulationTasks.filter(task=>!targets.has(task.device_id)),...result.jobs];
+  }catch(error){
+    distributedError=error.message;
+  }finally{
+    distributedPending=false;
+    render();
+    $("distributed-run")?.focus({preventScroll:true});
+  }
+}
 async function runSimulation(id){
   const node=real.find(node=>node.id===id);
   if(!node?.simulation || simulationState(node).disabled) return;
@@ -432,7 +466,9 @@ async function refresh(){
     const focusedDevice=active?.dataset.device;
     const focusedTask=active?.dataset.runTask;
     const focusedPage=active?.dataset.page;
+    const focusedDistributed=active?.id==="distributed-run";
     render();
+    if(focusedDistributed) $("distributed-run")?.focus({preventScroll:true});
     if(focusedDevice) $("content").querySelector(`[data-device="${CSS.escape(focusedDevice)}"]`)?.focus({preventScroll:true});
     if(focusedTask) $("content").querySelector(`[data-run-task="${CSS.escape(focusedTask)}"]`)?.focus({preventScroll:true});
     if(focusedPage && !active.isConnected) $("nav").querySelector(`[data-page="${CSS.escape(focusedPage)}"]`)?.focus({preventScroll:true});
@@ -456,6 +492,7 @@ $("summary").addEventListener("click",navigate);
 $("content").addEventListener("click",event=>{
   const runButton=event.target.closest("[data-run-task]");
   if(runButton){runSimulation(runButton.dataset.runTask);return;}
+  if(event.target.closest("#distributed-run")){runDistributedTask();return;}
   const button=event.target.closest("[data-device]");
   if(!button)return;
   detailId=button.dataset.device;
