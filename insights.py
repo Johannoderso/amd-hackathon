@@ -34,6 +34,8 @@ def run_benchmark(base, model):
     payload = {
         'model': model, 'max_tokens': 160, 'temperature': 0,
         'messages': [{'role': 'user', 'content': BENCHMARK_PROMPT}],
+        # Reasoning models can spend the whole budget before answering and return empty content.
+        'chat_template_kwargs': {'enable_thinking': False},
     }
     request = Request(base + '/chat/completions', json.dumps(payload).encode(), {'Content-Type': 'application/json'})
     start = time.monotonic()
