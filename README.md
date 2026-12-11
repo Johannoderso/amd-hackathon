@@ -47,7 +47,7 @@ Open **Device capacity** and select **Send task to N devices** to split one 960-
 
 ## Local assistant
 
-Start the existing Lemonade server with the required model already available. The default API base is `http://localhost:13305/api/v1`. Change it with `STACKPILOT_LEMONADE` if Lemonade runs on a separate machine. StackPilot uses the installed GAIA SDK's inference client when available. Set `STACKPILOT_AI_ENGINE=lemonade` to call Lemonade directly. Select a model in the dashboard settings. Chat is served only to browsers on the controller PC.
+Start the existing Lemonade server with the required model already available. The default API base is `http://localhost:13305/api/v1`. Change it with `STACKPILOT_LEMONADE` if Lemonade runs on a separate machine. StackPilot uses the installed GAIA SDK's inference client when available. Set `STACKPILOT_AI_ENGINE=lemonade` to call Lemonade directly. Select a model in the dashboard settings. Chat is served only to browsers on the controller PC. Before answering, the assistant asks the model whether the question needs device measurements. Full telemetry is sent only for those questions, so greetings and general explanations return faster. If that check fails or is unclear, telemetry is sent.
 
 ## Add a Windows agent
 

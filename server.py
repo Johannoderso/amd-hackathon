@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 import uvicorn
 
-from advisor import BASE, MODELS, ask
+from advisor import BASE, MODELS, ask, needs_telemetry
 from agent import SIGNATURE
 from demo import build_plan, example, parse_plan
 from insights import (MIN_PRESSURE_SECONDS, RUN_HISTORY_DAYS, activity_stats, init_runs, lemonade_models,
@@ -577,23 +577,24 @@ async def chat(question: Question, request: Request):
         raise HTTPException(429, "The assistant is already answering a question")
     if not question.question.strip():
         raise HTTPException(422, "Enter a question")
-    context = []
-    for node in devices()[:12]:
-        trend = history(node["id"], 60)
-        context.append({**node, "recent_hour": trend[-8:]})
     started = time.monotonic()
     usage = {}
     async with ai_lock:
         try:
-            answer, engine, usage = await asyncio.to_thread(
-                ask, question.question, question.model, {"devices": context, "gpu_headroom": headroom()}
-            )
+            # Reading the full telemetry dominates response time, so send it only when the question needs it.
+            detailed = await asyncio.to_thread(needs_telemetry, question.question, question.model)
+            active = devices()[:12]
+            context = {"devices": [{**node, "recent_hour": history(node["id"], 60)[-8:]} for node in active],
+                       "gpu_headroom": headroom()} if detailed else None
+            inventory = [{"name": node["name"], "online": node["online"], "simulated": bool(node.get("simulation"))}
+                         for node in active]
+            answer, engine, usage = await asyncio.to_thread(ask, question.question, question.model, context, inventory)
         except (OSError, ValueError, KeyError, IndexError, RuntimeError):
             log.exception("Local assistant request failed")
             raise HTTPException(503, "Local AI unavailable. Check that Lemonade is running and the model is installed.") from None
         finally:
             record_inference(question.model, "assistant", started, bool(usage), usage)
-    return {"answer": answer, "engine": engine}
+    return {"answer": answer, "engine": engine, "telemetry": detailed}
 
 
 app.mount("/", StaticFiles(directory=ROOT / "web", html=True), name="dashboard")
