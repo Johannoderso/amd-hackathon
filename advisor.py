@@ -7,6 +7,22 @@ MODELS = ("Qwen3.5-4B-GGUF", "Qwen3.5-2B-GGUF", "Qwen3.5-2B-Text-GGUF")
 BASE = os.getenv("STACKPILOT_LEMONADE", "http://localhost:13305/api/v1").rstrip("/")
 
 
+def token_usage(result):
+    usage = result.get("usage")
+    if not isinstance(usage, dict):
+        return {"total_tokens": None, "output_tokens": None}
+
+    def count(value):
+        return value if type(value) is int and value >= 0 else None
+
+    prompt = count(usage.get("prompt_tokens"))
+    output = count(usage.get("completion_tokens"))
+    total = count(usage.get("total_tokens"))
+    if total is None and prompt is not None and output is not None:
+        total = prompt + output
+    return {"total_tokens": total, "output_tokens": output}
+
+
 def ask(question, model, context):
     instructions = (
         "You are StackPilot, a read-only infrastructure advisor. Use the supplied measurements. "
@@ -34,5 +50,5 @@ def ask(question, model, context):
     answer = result["choices"][0]["message"]["content"]
     if not answer:
         raise ValueError("Lemonade returned an empty response")
-    return answer, engine
+    return answer, engine, token_usage(result)
 

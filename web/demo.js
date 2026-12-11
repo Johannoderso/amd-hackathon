@@ -1,0 +1,202 @@
+"use strict";
+
+let amdExample = null;
+let amdPlan = null;
+let amdIncident = false;
+let amdLoading = false;
+let amdRequest = 0;
+let amdDispatching = false;
+let amdPlanning = false;
+
+async function demoRequest(url, options) {
+  const response = await fetch(url, options);
+  const data = await response.json();
+  if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Demo controller unavailable.");
+  return data;
+}
+
+function renderAmdPlan() {
+  const scene = amdIncident ? amdPlan.incident : amdPlan.normal;
+  const transition = $("demo-incident");
+  transition.setAttribute("aria-pressed", String(amdIncident));
+  transition.textContent = amdIncident ? "Restore desktop" : "Trigger heat spike";
+  $("demo-results").hidden = false;
+  $("demo-draft").textContent = amdPlan.draft;
+  const names = new Map(scene.nodes.map(node => [node.id, node.cpu]));
+  $("demo-nodes").innerHTML = scene.nodes.map(node => {
+    const assigned = scene.tasks.filter(task => task.device === node.id).length;
+    return `<article class="amd-node${node.blocked ? " amd-node-blocked" : ""}">
+      <p class="amd-kicker">${escapeHtml(node.tier)}</p><h4>${escapeHtml(node.cpu)}</h4><p>${escapeHtml(node.gpu)}</p>
+      <dl><div><dt>RAM</dt><dd>${node.ram_gib} GiB</dd></div><div><dt>GPU budget</dt><dd>${node.vram_gib} GiB</dd></div></dl>
+      <div class="amd-node-status"><strong>${node.temperature} °C</strong><span>${node.blocked ? "Thermal hold" : `${assigned} ${assigned === 1 ? "task" : "tasks"} planned`}</span></div>
+    </article>`;
+  }).join("");
+
+  const rerouted = scene.tasks.filter((task, index) => task.device !== amdPlan.normal.tasks[index].device).length;
+  const explanation = amdIncident
+    ? `Desktop at 92 °C · Limit ${amdExample.thermal_limit} °C · ${rerouted} ${rerouted === 1 ? "task" : "tasks"} rerouted`
+    : "StackPilot assigns each task to the smallest eligible device with an open slot.";
+  $("demo-routes").innerHTML = `<p class="amd-routing-status">${explanation}</p><ol class="amd-routes">${scene.tasks.map((task, index) => {
+    const previous = amdPlan.normal.tasks[index].device;
+    const changed = amdIncident && task.device !== previous;
+    return `<li class="${changed ? "amd-rerouted" : ""}">
+      <div><strong>${escapeHtml(task.title)}</strong><small>${task.vram_gib} GiB required${task.queued ? " · Queued behind another task" : ""}</small></div>
+      <span>${changed ? `<del>${escapeHtml(names.get(previous))}</del> <span aria-label="to">→</span> ` : ""}<b>${escapeHtml(names.get(task.device) || "Waiting for capacity")}</b></span>
+    </li>`;
+  }).join("")}</ol>`;
+  syncAmdWorkers();
+}
+
+function showAmdPlan(plan) {
+  amdPlan = plan;
+  amdIncident = false;
+  $("demo-execution").hidden = true;
+  $("demo-status").textContent = `Plan source · ${plan.source}`;
+  renderAmdPlan();
+}
+
+function amdWorkers() {
+  return new Map(real.filter(node => node.online && node.simulation).map(node => [node.simulation.profile, node]));
+}
+
+function syncAmdWorkers() {
+  if (!amdPlan) return;
+  const workers = amdWorkers();
+  const scene = amdIncident ? amdPlan.incident : amdPlan.normal;
+  const ready = scene.tasks.every(task => workers.has(task.device));
+  $("demo-workers").textContent = ready
+    ? "Connected agents run a 240-token simulated workload per assignment."
+    : "Connect the required agents with simulate_amd.py to run this plan.";
+  $("demo-dispatch").disabled = !ready || amdDispatching || amdPlanning;
+  $("demo-incident").disabled = amdDispatching;
+  $("demo-run").disabled = amdDispatching || amdPlanning;
+  $("demo-replay").disabled = amdDispatching;
+}
+
+async function runAmdTask(node, showState) {
+  const job = await demoRequest("/api/simulation/tasks", {
+    method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({device_id:node.id,tokens:240}),
+  });
+  showState(job.state);
+  const deadline = Date.now() + 25000;
+  while (Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 750));
+    const jobs = await demoRequest("/api/simulation/tasks");
+    const latest = jobs.find(item => item.id === job.id);
+    if (!latest) throw new Error("This job is no longer available on the controller.");
+    showState(latest.state);
+    if (latest.state === "completed") return;
+  }
+  throw new Error("The agent did not complete the simulated workload in time.");
+}
+
+$("demo-dispatch").addEventListener("click", async () => {
+  if (amdDispatching || !amdPlan) return;
+  const scene = amdIncident ? amdPlan.incident : amdPlan.normal;
+  const workers = amdWorkers();
+  if (scene.tasks.some(task => !workers.has(task.device))) return;
+  amdDispatching = true;
+  syncAmdWorkers();
+  const groups = new Map();
+  const statuses = scene.tasks.map(() => "Waiting");
+  const output = $("demo-execution");
+  output.hidden = false;
+  const report = () => {
+    const text = scene.tasks.map((task,index) => `${task.title}: ${statuses[index]}`).join("\n");
+    if (output.textContent !== text) output.textContent = text;
+  };
+  const update = (index,state) => { statuses[index] = state; report(); };
+  scene.tasks.forEach((task,index) => {
+    if (!groups.has(task.device)) groups.set(task.device,[]);
+    groups.get(task.device).push(index);
+  });
+  report();
+  try {
+    await Promise.all(Array.from(groups, async ([key,indexes]) => {
+      for (const index of indexes) {
+        try { await runAmdTask(workers.get(key), state => update(index,state)); }
+        catch (error) { update(index,error.message); }
+      }
+    }));
+  } finally {
+    amdDispatching = false;
+    syncAmdWorkers();
+  }
+});
+
+function renderDemoWeek(week) {
+  const tokens = week.reduce((total, entry) => total + entry.tokens, 0);
+  const reroutes = week.filter(entry => entry.rerouted).length;
+  $("demo-week-values").innerHTML = `<p>${week.length} example tasks · ${number.format(tokens)} simulated tokens · ${reroutes} rerouted</p>
+    <ol class="amd-routes">${week.map(entry => `<li><div><strong>${escapeHtml(entry.task)}</strong><small>${entry.day} · ${number.format(entry.tokens)} simulated tokens</small></div><span>${escapeHtml(entry.device)}${entry.rerouted ? " · Rerouted" : ""}</span></li>`).join("")}</ol>`;
+  $("demo-week").hidden = false;
+}
+
+async function loadAmdDemo() {
+  if (amdExample || amdLoading) return;
+  amdLoading = true;
+  $("demo-run").disabled = true;
+  $("demo-replay").disabled = true;
+  try {
+    amdExample = await demoRequest("/api/demo");
+    $("demo-prompt").value = amdExample.prompt;
+    showAmdPlan(amdExample.plan);
+    renderDemoWeek(amdExample.week);
+  } catch (error) {
+    $("demo-status").textContent = `${error.message} Reopen AMD Demo to retry.`;
+  } finally {
+    amdLoading = false;
+    $("demo-run").disabled = !amdExample;
+    $("demo-replay").disabled = !amdExample;
+  }
+}
+
+$("demo-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const question = $("demo-prompt").value.trim();
+  if (!question || !amdExample || amdDispatching || amdPlanning) return;
+  const request = ++amdRequest;
+  amdPlanning = true;
+  syncAmdWorkers();
+  $("demo-status").textContent = "Waiting for the local model to plan…";
+  try {
+    const plan = await demoRequest("/api/demo/plan", {
+      method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({question, model}),
+    });
+    if (request === amdRequest) showAmdPlan(plan);
+  } catch (error) {
+    if (request === amdRequest) $("demo-status").textContent = `${error.message} The displayed plan is the previous result.`;
+  } finally {
+    if (request === amdRequest) { amdPlanning = false; syncAmdWorkers(); }
+  }
+});
+
+$("demo-replay").addEventListener("click", () => {
+  if (!amdExample || amdDispatching) return;
+  amdRequest++;
+  amdPlanning = false;
+  $("demo-prompt").value = amdExample.prompt;
+  showAmdPlan(amdExample.plan);
+});
+
+$("demo-incident").addEventListener("click", () => {
+  amdIncident = !amdIncident;
+  $("demo-execution").hidden = true;
+  renderAmdPlan();
+});
+
+$("demo-fullscreen").hidden = !document.fullscreenEnabled;
+$("demo-fullscreen").addEventListener("click", async () => {
+  try {
+    if (document.fullscreenElement === $("amd-demo")) await document.exitFullscreen();
+    else await $("amd-demo").requestFullscreen();
+  } catch {
+    $("demo-fullscreen").textContent = "Full screen unavailable";
+  }
+});
+document.addEventListener("fullscreenchange", () => {
+  $("demo-fullscreen").textContent = document.fullscreenElement === $("amd-demo") ? "Exit full screen" : "Full screen";
+});
+$("demo-history").addEventListener("click", () => {
+  if (document.fullscreenElement === $("amd-demo")) document.exitFullscreen().catch(() => {});
+});

@@ -4,8 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>StackPilot AI</title>
-<link rel="stylesheet" href="/style.css?v=devices">
-<script src="/app.js?v=devices" defer></script>
+<link rel="stylesheet" href="/style.css?v=stage-failover">
+<script src="/app.js?v=amd-demo" defer></script>
+<script src="/demo.js?v=stage-failover" defer></script>
 </head>
 <body>
 <div class="layout">
@@ -17,10 +18,63 @@
   <main>
     <header>
       <h1 id="title">Devices</h1>
+      <button id="demo-open" type="button" class="control amd-launch" data-page="AMD Demo">AMD Demo Mode <span aria-hidden="true">↗</span></button>
       <label id="history-range" class="period" hidden><span class="sr">History range</span><select id="range"><option value="15">Last 15 Minutes</option><option value="60" selected>Last Hour</option><option value="1440">Last 24 Hours</option></select></label>
     </header>
     <div id="summary" class="summary"></div>
+    <section id="activity" class="surface" aria-labelledby="activity-title">
+      <h2 id="activity-title">Measured activity · Last 24 hours</h2>
+      <div id="activity-values"><p>Loading measured activity…</p></div>
+    </section>
     <section id="content" aria-label="Dashboard content"></section>
+    <section id="amd-demo" class="amd-demo" aria-labelledby="demo-title" hidden>
+      <div class="amd-demo-hero">
+        <div><p class="amd-kicker">AMD Ryzen · Radeon</p><h2 id="demo-title">Festival under pressure</h2><p>Hall A just closed. Plan the response across an AMD fleet, then take a device out of play.</p></div>
+        <div class="amd-actions">
+          <button id="demo-stage-open" type="button" class="control amd-launch" disabled>Start failover demo</button>
+          <button id="demo-fullscreen" type="button" class="control">Full screen</button>
+        </div>
+      </div>
+      <form id="demo-form" class="surface amd-panel">
+        <label for="demo-prompt">Scenario brief</label>
+        <textarea id="demo-prompt" rows="4" maxlength="1200" required placeholder="Describe a workload to plan…"></textarea>
+        <div class="amd-actions">
+          <button id="demo-run" type="submit" class="control amd-launch">Plan with local AI</button>
+          <button id="demo-replay" type="button" class="control">Replay festival example</button>
+        </div>
+        <p id="demo-status" role="status">Loading demo fleet…</p>
+      </form>
+      <section id="demo-results" aria-labelledby="demo-results-title" hidden>
+        <div class="amd-panel-head"><div><h3 id="demo-results-title">Task routing</h3><p>Simulated AMD devices · GPU memory budgets and temperature are scenario inputs.</p></div>
+          <button id="demo-incident" type="button" class="control" aria-pressed="false">Trigger heat spike</button></div>
+        <div id="demo-nodes" class="amd-fleet"></div>
+        <div id="demo-routes" class="surface amd-panel" aria-live="polite"></div>
+        <div class="surface amd-panel">
+          <button id="demo-dispatch" type="button" class="control" disabled>Run routed simulation</button>
+          <p id="demo-workers"></p><p id="demo-execution" role="status" hidden></p>
+        </div>
+        <div class="surface amd-panel"><h3>Response draft</h3><p id="demo-draft"></p></div>
+      </section>
+      <details class="surface amd-panel amd-week" id="demo-week" hidden>
+        <summary>Last week · Scenario replay</summary>
+        <div id="demo-week-values"></div>
+        <button id="demo-history" type="button" class="control" data-page="History">View measured history</button>
+      </details>
+      <dialog id="demo-stage" class="stage" aria-labelledby="stage-title">
+        <header class="stage-header">
+          <div><p class="amd-kicker">AMD Ryzen · Radeon</p><h2 id="stage-title">Failover live</h2><p>Festival routing replay · Simulated devices and task execution</p></div>
+          <form method="dialog"><button class="control" type="submit">Exit stage</button></form>
+        </header>
+        <div class="stage-signal" role="status"><span id="stage-headline"></span><p id="stage-summary"></p></div>
+        <div id="stage-fleet" class="stage-fleet"></div>
+        <div id="stage-route" class="stage-route" hidden></div>
+        <footer class="stage-footer">
+          <button id="stage-trigger" type="button" class="control amd-launch">Trigger heat spike</button>
+          <button id="stage-replay" type="button" class="control">Replay</button>
+          <span id="stage-count"></span>
+        </footer>
+      </dialog>
+    </section>
     <section id="insights" aria-label="Infrastructure insights" hidden>
       <article class="surface analytics-device">
         <h2>Bottlenecks and weekly report</h2>
@@ -47,14 +101,14 @@
       </article>
     </section>
   </main>
-  <details class="glass assistant">
-    <summary><span class="spark" aria-hidden="true">✧</span> AI Assistant</summary>
+  <aside class="glass assistant" aria-labelledby="assistant-title">
+    <h2 id="assistant-title"><span class="spark" aria-hidden="true">✧</span> AI Assistant</h2>
     <div class="assistant-body">
       <div id="messages" role="log" aria-live="polite"></div>
-      <button id="analyze" class="suggestion" type="button">Which device has enough GPU memory for my task?</button>
+      <button id="analyze" class="suggestion" type="button">Which device has capacity for my task?</button>
       <form id="chat"><input id="question" aria-label="Ask StackPilot AI" placeholder="Ask StackPilot AI…" maxlength="1200" required><button aria-label="Send question" title="Send question">➤</button></form>
     </div>
-  </details>
+  </aside>
 </div>
 <dialog id="detail" aria-labelledby="detail-title">
   <h2 id="detail-title"></h2>

@@ -1,5 +1,4 @@
 import argparse
-from dataclasses import dataclass
 import getpass
 import os
 from pathlib import Path
@@ -8,24 +7,7 @@ from urllib.request import ProxyHandler, build_opener
 from uuid import NAMESPACE_URL, uuid5
 
 from agent import submit_reading
-
-
-@dataclass(frozen=True)
-class Profile:
-    name: str
-    cpu: str
-    gpu: str
-    ram_gib: int
-    vram_gib: int
-    tokens_per_second: int
-    idle_temp: int
-
-
-PROFILES = {
-    "laptop": Profile("AMD Ryzen Laptop", "AMD Ryzen mobile", "AMD Radeon integrated", 16, 4, 22, 52),
-    "desktop": Profile("AMD Radeon Desktop", "AMD Ryzen desktop", "AMD Radeon discrete", 32, 12, 48, 57),
-    "workstation": Profile("AMD Radeon Workstation", "AMD Ryzen workstation", "AMD Radeon high-end", 64, 24, 90, 62),
-}
+from demo import PROFILES
 
 
 class SimulatedDevice:

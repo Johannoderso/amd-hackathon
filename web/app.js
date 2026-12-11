@@ -28,6 +28,7 @@ const gib = value => Number.isFinite(value)?value/1024:null;
 const navigation = {
   Devices:["Overview",colors[0]],
   "Device capacity":["Workloads",colors[2]],
+  "AMD Demo":["Energy","#ff876d"],
   History:["Analytics",colors[4]],
   Alerts:["Alerts",colors[6]],
   Settings:["Settings",colors[7]]
@@ -38,12 +39,8 @@ const deviceNames = new Map([
   ["AMD Radeon Workstation","Radeon Workstation"]
 ]);
 const deviceName = name => deviceNames.get(name) ?? name;
-const demoDevices = [[42,68,36,56,72,72,358,412],[76,92,81,88,95,87,410,683],[28,41,29,46,48,63,290,318],[55,69,52,61,66,70,362,497]].map((d,i)=>({
-  id:"demo"+i,name:"Node 0"+(i+1),online:true,cpu:d[0],gpu:d[1],npu:d[2],ram:d[3],ram_used:160*d[3]/100,ram_total:160,
-  vram_used:65536*d[4]/100,vram_total:65536,temperature:d[5],watts:d[6],tokens:d[7],
-  warning:d[5]>=85?"High GPU temperature":null
-}));
-let page="Devices", real=[], demo=localStorage.getItem("stackpilot-demo")==="true", detailId=null, headroom=null;
+let page="Devices", real=[], detailId=null;
+let activity=null, activityPending=false, nextActivity=0;
 let simulationTasks=[], readingsLoaded=false;
 const pendingTasks=new Set(), taskErrors=new Map();
 const testTokens=480;
@@ -270,7 +267,7 @@ function nodeCard(node){
   const status=node.online?(joinedDevices.get(node.id)>Date.now()?"Just connected":"Online"):"Offline";
   const task=node.simulation?simulationState(node):null;
   return `<article class="node" aria-label="${name}">
-  <button type="button" class="name device-detail" data-device="${id}" aria-label="Details for ${name}">${icon("Stacks","#ffba71")}<span><b title="${escapeHtml(node.name)}">${name}</b><span class="online ${node.online?"":"offline"}"><i class="dot"></i>${status}</span>${demo || node.simulation?'<small class="node-kind">Simulated</small>':""}</span></button>
+  <button type="button" class="name device-detail" data-device="${id}" aria-label="Details for ${name}">${icon("Stacks","#ffba71")}<span><b title="${escapeHtml(node.name)}">${name}</b><span class="online ${node.online?"":"offline"}"><i class="dot"></i>${status}</span>${node.simulation?'<small class="node-kind">Simulated</small>':""}</span></button>
   <div class="gauges">${gauges}</div>
   <div>${memory("VRAM",gib(node.vram_used),gib(node.vram_total)) || memory("RAM",node.ram_used,node.ram_total)}</div>
   <div class="device-actions">
@@ -280,25 +277,30 @@ function nodeCard(node){
 }
 
 function render(){
-  const nodes=demo?demoDevices:real, online=nodes.filter(n=>n.online);
-  const simulated=demo?nodes.length:nodes.filter(node=>node.simulation).length;
+  const nodes=real, online=nodes.filter(n=>n.online);
+  const simulated=nodes.filter(node=>node.simulation).length;
   const warnings=nodes.filter(n=>n.warning || !n.online);
   $("title").textContent=page;
   $("history-range").hidden=page!=="History";
   $("insights").hidden=page!=="History";
-  $("status").textContent=connectionError?"Controller disconnected":demo?"Sample dashboard":"Local controller";
+  $("status").textContent=connectionError?"Controller disconnected":"Local controller";
+  $("amd-demo").hidden=page!=="AMD Demo";
+  if(page==="AMD Demo") syncAmdWorkers();
+  $("demo-open").hidden=page==="AMD Demo";
+  $("content").hidden=page==="AMD Demo";
   renderMarkup("nav",Object.entries(navigation).map(([name,[symbol,color]])=>`<button class="nav-button" data-page="${name}" title="${name}" aria-label="${name}" ${name===page?'aria-current="page"':""}>${icon(symbol,color)}<span>${name}</span></button>`).join(""));
   $("summary").hidden=page!=="Devices";
+  $("activity").hidden=page!=="Devices";
+  if(page==="Devices") renderActivity();
   renderMarkup("summary",`<div class="stat">${icon("Stacks","#bee577")}<div><b>${online.length} / ${nodes.length}</b><small>Devices online${simulated?` · ${simulated} simulated`:""}</small></div></div>
     ${warnings.length?`<button type="button" class="stat" data-page="Alerts">${icon("Alerts","#ffc3a0")}<div><b>${warnings.length}</b><small>${warnings.length===1?"Active alert":"Active alerts"}</small></div></button>`:""}`);
   let html="";
   if (page==="Devices") html=nodes.length?`<div class="nodes">${nodes.map(nodeCard).join("")}</div>`:'<div class="surface empty">Waiting for devices…</div>';
   if (page==="Device capacity") html=renderCapacity();
   if (page==="History") html=renderAnalytics();
-  if (page==="Alerts") html=warnings.map(n=>`<div class="surface"><strong>${escapeHtml(deviceName(n.name))}</strong>${demo || n.simulation?' <small class="node-kind">Simulated</small>':""}<p>${escapeHtml(n.online?n.warning:"Device offline")}</p></div>`).join("") || '<div class="surface">No active alerts</div>';
-  if (page==="Settings") html=`<div class="surface settings"><label>Theme <select id="theme"><option value="dark">Dark</option><option value="light">Light</option></select></label><label>Assistant model <select id="model">${["Qwen3.5-4B-GGUF","Qwen3.5-2B-GGUF","Qwen3.5-2B-Text-GGUF"].map(m=>`<option>${m}</option>`).join("")}</select></label><div><label>Show sample dashboard <input id="demo" type="checkbox" aria-describedby="sample-help" ${demo?"checked":""}></label><p id="sample-help">Shows four preset devices. Connected agents appear in the live device list.</p></div></div>`;
-  const sampleNotice=demo && (page==="Devices" || page==="Alerts")?'<div class="demo">Sample dashboard · Showing preset devices</div>':"";
-  renderMarkup("content",sampleNotice+html);
+  if (page==="Alerts") html=warnings.map(n=>`<div class="surface"><strong>${escapeHtml(deviceName(n.name))}</strong>${n.simulation?' <small class="node-kind">Simulated</small>':""}<p>${escapeHtml(n.online?n.warning:"Device offline")}</p></div>`).join("") || '<div class="surface">No active alerts</div>';
+  if (page==="Settings") html=`<div class="surface settings"><label>Theme <select id="theme"><option value="dark">Dark</option><option value="light">Light</option></select></label><label>Assistant model <select id="model">${["Qwen3.5-4B-GGUF","Qwen3.5-2B-GGUF","Qwen3.5-2B-Text-GGUF"].map(m=>`<option>${m}</option>`).join("")}</select></label></div>`;
+  renderMarkup("content",html);
   if (page==="Settings"){ $("theme").value=theme; $("model").value=model; }
   if(detailId){const node=nodes.find(n=>n.id===detailId);if(node) renderDetails(node);}
 }
@@ -310,9 +312,73 @@ function renderMarkup(id,html){
 }
 
 function renderCapacity(){
-  const list=headroom?.length?`<dl>${headroom.map(row=>`<dt>${escapeHtml(deviceName(row.device))}${row.simulated?" (simulated)":""} · ${escapeHtml(row.gpu)}</dt><dd>${unit(row.free_gib," GiB VRAM free",1)} · ${unit(row.gpu_load,"% GPU load")}</dd>`).join("")}</dl>`:
-    `<p>${headroom===null?"Loading connected GPU readings…":headroom===false?"Could not load GPU readings. Retrying automatically…":"No online GPU candidates with free VRAM and current readings."}</p>`;
-  return `<div class="surface"><p>Connected GPUs ranked by free VRAM, then by lower GPU load.</p>${list}</div>`;
+  if(!real.length) return `<div class="surface">${connectionError?"Controller disconnected.":"Waiting for connected devices…"}</div>`;
+  return real.map(node=>{
+    const name=escapeHtml(deviceName(node.name));
+    const badge=node.simulation?' <small class="node-kind">Simulated</small>':"";
+    const heading=`<h2>${name}${badge}</h2>`;
+    if(!node.online) return `<article class="surface">${heading}<p>Offline</p></article>`;
+    const gpus=(node.gpus||[]).map(gpu=>{
+      const gpuLoad=Number.isFinite(gpu.gpu)?` · ${unit(gpu.gpu,"% load")}`:"";
+      return `<li><strong>${escapeHtml(gpu.model)}</strong>${gpuLoad}${memory("VRAM",gib(gpu.vram_used),gib(gpu.vram_total)) || '<small>VRAM readings unavailable</small>'}</li>`;
+    }).join("");
+    const models=(node.models||[]).map(model=>escapeHtml(model.id)).join(", ");
+    return `<article class="surface">${heading}${node.warning?`<p class="hot">${escapeHtml(node.warning)}</p>`:""}
+      ${Number.isFinite(node.cpu)?`<p>CPU load <strong>${unit(node.cpu,"%")}</strong></p>`:""}
+      ${memory("System RAM",node.ram_used,node.ram_total)}
+      ${gpus?`<ul class="capacity-gpus">${gpus}</ul>`:"<p>No GPU telemetry from this device</p>"}
+      ${models?`<p>Available models · ${models}</p>`:""}</article>`;
+  }).join("");
+}
+
+function renderActivity(){
+  if(!activity){
+    renderMarkup("activity-values",`<p>${activity===false?"Could not load activity. Retrying automatically…":"Loading measured activity…"}</p>`);
+    return;
+  }
+  const valid = key => activity.map(row=>row[key]).filter(Number.isFinite);
+  const sum = values => values.reduce((total,value)=>total+value,0);
+  const energy = value => value>0 && value<0.01?"< 0.01 Wh":`${number.format(Math.round(value*100)/100)} Wh`;
+  const powerText = key => {
+    const values=valid(key);
+    return values.length?`${energy(sum(values))} <small>Observed on ${values.length} ${values.length===1?"device":"devices"}</small>`:"No readings";
+  };
+  const tokens=valid("total_tokens"), reports=sum(valid("token_reports")), runs=sum(valid("runs"));
+  const tokenText=tokens.length?number.format(sum(tokens)):"No reports";
+  const identity = (id,name) => JSON.stringify([id,name]);
+  const hardware=new Map(real.filter(node=>!node.simulation).map(node=>[identity(node.id,node.name),node]));
+  const rows=new Map(activity.map(row=>[identity(row.device,row.name),row]));
+  for(const [key,node] of hardware){
+    if(!rows.has(key)) rows.set(key,{device:node.id,name:node.name});
+  }
+  const table=rows.size?`<div class="activity-table"><table><caption class="sr">Measured performance by device</caption>
+    <thead><tr><th scope="col">Device</th><th scope="col">Live load</th><th scope="col">Successful runs</th><th scope="col">Reported tokens</th><th scope="col">Benchmark output rate</th></tr></thead>
+    <tbody>${Array.from(rows.values(),row=>{
+      const node=hardware.get(identity(row.device,row.name));
+      const load=node?.online?[["CPU",node.cpu],["RAM",node.ram]].filter(([,value])=>Number.isFinite(value))
+        .map(([label,value])=>`${label} ${unit(value,"%")}`).join(" · "):"";
+      return `<tr><th scope="row">${escapeHtml(deviceName(row.name))}</th><td>${load || "—"}</td>
+      <td>${row.runs?`${row.succeeded} / ${row.runs}`:"—"}</td>
+      <td>${Number.isFinite(row.total_tokens)?number.format(row.total_tokens):"—"}</td>
+      <td>${Number.isFinite(row.benchmark_tokens_per_second)?`${unit(row.benchmark_tokens_per_second," tok/s",1)} <small>(${row.benchmarks_with_rate} runs)</small>`:"—"}</td></tr>`;
+    }).join("")}</tbody></table></div>`:'<p>Waiting for device readings.</p>';
+  renderMarkup("activity-values",`<dl class="activity-metrics">
+    <div><dt>Whole-system energy</dt><dd>${powerText("system_wh")}</dd></div>
+    <div><dt>GPU board energy</dt><dd>${powerText("gpu_wh")}</dd></div>
+    <div><dt>Tokens used</dt><dd>${tokenText}<small>${reports} of ${runs} runs reported tokens</small></dd></div>
+    </dl>${table}`);
+}
+
+async function refreshActivity(){
+  if(activityPending || Date.now()<nextActivity) return;
+  activityPending=true;
+  nextActivity=Date.now()+15000;
+  try{
+    const response=await fetch("/api/activity",{cache:"no-store"});
+    if(!response.ok) throw Error();
+    activity=await response.json();
+  }catch{activity=false;}
+  finally{activityPending=false;renderActivity();}
 }
 function renderDetails(node){
   const reading = (value,suffix="",digits=0) => Number.isFinite(value)?unit(value,suffix,digits):null;
@@ -336,7 +402,6 @@ function renderDetails(node){
   ];
   if(node.simulation) technical.push(["Device profile",node.simulation.profile],
     ["Simulated throughput",reading(node.simulation.tokens_per_second," tok/s")]);
-  if(demo) technical.push(["Sample throughput",reading(node.tokens," tok/s")]);
   const details = items=>{
     const available=items.filter(([,value])=>value!=null && value!=="");
     return available.length?`<dl>${available.map(([key,value])=>`<dt>${key}</dt><dd>${escapeHtml(value)}</dd>`).join("")}</dl>`:"";
@@ -416,15 +481,7 @@ async function refresh(){
     }
     connectionError=false;
   }catch{connectionError=true;}
-  if(page==="Device capacity"){
-    try{
-      const candidates=await fetch("/api/headroom");
-      if(!candidates.ok) throw Error();
-      headroom=await candidates.json();
-    }catch{
-      headroom=false;
-    }
-  }
+  if(page==="Devices") refreshActivity();
   await analyticsUpdate;
   const active=document.activeElement;
   const editingHistory=page==="History" && ["history-device","history-metric"].includes(active?.id);
@@ -437,7 +494,7 @@ async function refresh(){
     if(focusedTask) $("content").querySelector(`[data-run-task="${CSS.escape(focusedTask)}"]`)?.focus({preventScroll:true});
     if(focusedPage && !active.isConnected) $("nav").querySelector(`[data-page="${CSS.escape(focusedPage)}"]`)?.focus({preventScroll:true});
   }
-  else $("status").textContent=connectionError?"Controller disconnected":demo?"Sample dashboard":"Local controller";
+  else $("status").textContent=connectionError?"Controller disconnected":"Local controller";
 }
 function navigate(event){
   const button=event.target.closest("[data-page]");
@@ -445,7 +502,8 @@ function navigate(event){
   page=button.dataset.page;
   render();
   $("nav").querySelector('[aria-current="page"]').focus();
-  if(page==="History" || page==="Device capacity") refresh();
+  if(page==="History" || page==="Devices") refresh();
+  if(page==="AMD Demo") loadAmdDemo();
   if(page==="History"){
     if(!$("insights-report").textContent) loadInsights();
     if(!$("insights-candidates").textContent) loadRecommendations();
@@ -453,13 +511,15 @@ function navigate(event){
 }
 $("nav").addEventListener("click",navigate);
 $("summary").addEventListener("click",navigate);
+$("demo-open").addEventListener("click",navigate);
+$("demo-history").addEventListener("click",navigate);
 $("content").addEventListener("click",event=>{
   const runButton=event.target.closest("[data-run-task]");
   if(runButton){runSimulation(runButton.dataset.runTask);return;}
   const button=event.target.closest("[data-device]");
   if(!button)return;
   detailId=button.dataset.device;
-  const node=(demo?demoDevices:real).find(n=>n.id===detailId);
+  const node=real.find(n=>n.id===detailId);
   if(node){$("technical-details").open=false;renderDetails(node);$("detail").showModal();}
 });
 $("detail").addEventListener("close",()=>{
@@ -470,7 +530,6 @@ $("detail").addEventListener("close",()=>{
 $("content").addEventListener("change",event=>{
   if(event.target.id==="theme"){theme=event.target.value;document.body.classList.toggle("light",theme==="light");localStorage.setItem("stackpilot-theme",theme);}
   if(event.target.id==="model"){model=event.target.value;localStorage.setItem("stackpilot-model",model);}
-  if(event.target.id==="demo"){demo=event.target.checked;localStorage.setItem("stackpilot-demo",demo);render();}
   if(["history-device","history-metric"].includes(event.target.id)){
     if(event.target.id==="history-device") historyDevice=event.target.value;
     else historyMetric=event.target.value;
@@ -502,10 +561,10 @@ $("chat").addEventListener("submit",async event=>{
     const result=await reply.json();pending.remove();
     message(reply.ok?result.answer:(typeof result.detail==="string"?result.detail:"The assistant could not answer."),"bot",reply.ok?result.engine:null);
   }catch{pending.textContent="The controller could not be reached.";}
-  finally{busy=false;$("chat").querySelector("button").disabled=false;}
+  finally{busy=false;nextActivity=0;$("chat").querySelector("button").disabled=false;}
 });
 $("analyze").addEventListener("click",()=>{
-  $("question").value="Which connected device has the most free GPU memory? Compare free VRAM and GPU load, and ask how much memory my task needs before recommending a device.";
+  $("question").value="Compare available RAM, CPU load and GPU headroom on connected devices. Ask what my task needs before recommending a device.";
   $("chat").requestSubmit();
 });
 render();

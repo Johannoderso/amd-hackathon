@@ -11,7 +11,9 @@ The launcher opens StackPilot in your default browser. If it starts the controll
 
 Theme, selected model, simulation mode and history range are saved in the current browser profile. Recorded telemetry is stored by the controller in `data/telemetry.sqlite3` and retained according to the configured retention period.
 
-The dashboard starts in live mode. Open **Settings → Show sample dashboard** to show four preset devices. **Device capacity**, **History**, and the AI assistant use telemetry from the controller and connected agents. In **History**, select a time range, device and metric. Open a device for available measurements such as power. Expand **Technical details** for disk and network data. Network rates use the change in host byte counters between consecutive reports.
+The dashboard starts in live mode. **Device capacity**, **History**, and the AI assistant use telemetry from the controller and connected agents. In **History**, select a time range, device and metric. Open a device for available measurements such as power. Expand **Technical details** for disk and network data. Network rates use the change in host byte counters between consecutive reports.
+
+The **Devices** page summarizes the last 24 hours of measured activity. Energy is integrated between consecutive power samples and displayed separately for the whole system and GPU boards. Token totals come from runtime usage reports for StackPilot chat, summaries and benchmarks. Benchmark throughput uses output tokens per end-to-end second. The activity summary excludes simulated workloads and indicates when readings are missing.
 
 ## Bottlenecks, weekly report and model recommendations
 
@@ -27,9 +29,13 @@ For a reproducible comparison, choose **Text**, get a recommendation, then selec
 
 Replace the model name with one installed on that PC. Keep the regular agent running to receive live recommendations. The benchmark records elapsed request time, including model loading when it occurs, and whether Lemonade returned text. StackPilot uses up to 30 days of results to rank compatible online devices, with current load and failures included. Image understanding recommendations come from reported model capabilities and current load. Apply a recommendation by selecting the suggested model on the chosen PC.
 
+## AMD demo mode
+
+Open **AMD Demo Mode** to run the festival scenario. **Plan with local AI** sends the current brief to the configured local model and displays its tasks and response draft. **Replay festival example** loads a prepared scenario without a model server. **Trigger heat spike** puts the simulated Ryzen 7 desktop on thermal hold and reroutes its assigned work. With the virtual agents connected, **Run routed simulation** sends each assignment to its selected agent as a 240-token simulated workload and displays actual job transitions. The agents simulate workload rather than running model inference. **View measured history** opens the controller's recorded data.
+
 ## Connect simulated AMD devices
 
-Start the controller and leave **Show sample dashboard** unchecked. In a separate terminal in the project folder run `python simulate_amd.py`. The Ryzen laptop, Radeon desktop and Radeon workstation join the live dashboard one by one. Use `--profile laptop`, `--profile desktop` or `--profile workstation` to connect one device on cue. Use `--stagger 8` to change the gap between joins. Stop an agent with Ctrl+C. Its device becomes offline after the controller's heartbeat timeout.
+Start the controller. In a separate terminal in the project folder run `python simulate_amd.py`. The Ryzen 5 laptop, Ryzen 7 desktop and Ryzen 9 workstation join the live dashboard one by one. Use `--profile laptop`, `--profile desktop` or `--profile workstation` to connect one device on cue. Use `--stagger 8` to change the gap between joins. Stop an agent with Ctrl+C. Its device becomes offline after the controller's heartbeat timeout.
 
 Select **Run simulated task** next to a connected simulated device to send it a 480-token workload. The device row shows when the test is queued, running and completed. The agent reports changing GPU telemetry during the test. Hardware, timing and token counts are synthetic. Test tasks are stored in memory and can only be started from the controller PC.
 

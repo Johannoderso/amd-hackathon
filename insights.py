@@ -3,6 +3,8 @@ from statistics import median
 import time
 from urllib.request import ProxyHandler, Request, build_opener
 
+from advisor import token_usage
+
 BENCHMARK_PROMPT = (
     'Write exactly eight numbered, one-sentence tips for organizing a student hackathon. '
     'Give one concrete example in each sentence. Do not add a heading.'
@@ -35,26 +37,88 @@ def run_benchmark(base, model):
     }
     request = Request(base + '/chat/completions', json.dumps(payload).encode(), {'Content-Type': 'application/json'})
     start = time.monotonic()
+    usage = token_usage({})
     try:
         with build_opener(ProxyHandler({})).open(request, timeout=90) as response:
             result = json.load(response)
         success = bool(result['choices'][0]['message']['content'])
+        usage = token_usage(result)
     except (OSError, ValueError, KeyError, IndexError, TypeError):
         success = False
-    return {'model': model, 'elapsed': time.monotonic() - start, 'success': success}
+    return {'model': model, 'elapsed': time.monotonic() - start, 'success': success, **usage}
 
 
 def init_runs(conn):
     conn.execute('''CREATE TABLE IF NOT EXISTS job_runs (
         id TEXT PRIMARY KEY, device TEXT NOT NULL, model TEXT NOT NULL, kind TEXT NOT NULL,
-        finished REAL NOT NULL, elapsed REAL NOT NULL, success INTEGER NOT NULL
+        finished REAL NOT NULL, elapsed REAL NOT NULL, success INTEGER NOT NULL,
+        total_tokens INTEGER, output_tokens INTEGER, device_name TEXT
     )''')
+    columns = {row[1] for row in conn.execute('PRAGMA table_info(job_runs)')}
+    for column in ('total_tokens', 'output_tokens'):
+        if column not in columns:
+            conn.execute(f'ALTER TABLE job_runs ADD COLUMN {column} INTEGER')
+    if 'device_name' not in columns:
+        conn.execute('ALTER TABLE job_runs ADD COLUMN device_name TEXT')
     conn.execute('CREATE INDEX IF NOT EXISTS job_runs_finished ON job_runs(finished)')
 
 
-def save_run(conn, run_id, device, model, kind, elapsed, success):
-    conn.execute('INSERT OR IGNORE INTO job_runs VALUES (?, ?, ?, ?, ?, ?, ?)',
-                 (run_id, device, model, kind, time.time(), elapsed, success))
+def save_run(conn, run_id, device, model, kind, elapsed, success, total_tokens=None, output_tokens=None, device_name=None):
+    conn.execute('''INSERT OR IGNORE INTO job_runs
+        (id, device, model, kind, finished, elapsed, success, total_tokens, output_tokens, device_name)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
+        (run_id, device, model, kind, time.time(), elapsed, success, total_tokens, output_tokens, device_name))
+
+
+def activity_stats(conn, start, end, gap_limit):
+    devices = {}
+
+    def totals(device, name):
+        return devices.setdefault((device, name), {'device': device, 'name': name, 'runs': 0, 'succeeded': 0,
+            'token_reports': 0, 'total_tokens': None, 'system_wh': None, 'gpu_wh': None, 'benchmark_rates': []})
+
+    runs = conn.execute('''SELECT device, device_name, kind, elapsed, success, total_tokens, output_tokens FROM job_runs
+                           WHERE finished BETWEEN ? AND ?''', (start, end))
+    for device, name, kind, elapsed, success, tokens, output in runs:
+        row = totals(device, name)
+        row['runs'] += 1
+        row['succeeded'] += success
+        if tokens is not None:
+            row['token_reports'] += 1
+            row['total_tokens'] = (row['total_tokens'] or 0) + tokens
+        if kind == 'benchmark' and success and elapsed > 0 and output is not None:
+            row['benchmark_rates'].append(output / elapsed)
+
+    previous = {}
+    readings = conn.execute('''SELECT device, json_extract(data, '$.name'), seen, json_extract(data, '$.watts'),
+        json_extract(data, '$.gpus'), COALESCE(json_type(data, '$.simulation') = 'object', 0)
+        FROM readings WHERE seen BETWEEN ? AND ? ORDER BY device, seen''', (start, end))
+    for device, name, seen, watts, raw_gpus, simulated in readings:
+        if simulated:
+            previous.pop(device, None)
+            continue
+        power = {}
+        if watts is not None and watts >= 0:
+            power['system'] = watts
+        for index, gpu in enumerate(json.loads(raw_gpus or '[]') or []):
+            board = gpu.get('gpu_watts')
+            if board is not None and board >= 0:
+                power[(index, gpu.get('model'))] = board
+        if device in previous:
+            last_name, last_seen, last_power = previous[device]
+            seconds = seen - last_seen
+            if name == last_name and 0 < seconds <= gap_limit:
+                for sensor in last_power.keys() & power.keys():
+                    key = 'system_wh' if sensor == 'system' else 'gpu_wh'
+                    row = totals(device, name)
+                    row[key] = (row[key] or 0) + (last_power[sensor] + power[sensor]) * seconds / 7200
+        previous[device] = (name, seen, power)
+
+    for row in devices.values():
+        rates = row.pop('benchmark_rates')
+        row['benchmark_tokens_per_second'] = round(median(rates), 2) if rates else None
+        row['benchmarks_with_rate'] = len(rates)
+    return list(devices.values())
 
 
 def run_stats(conn, start, end):
